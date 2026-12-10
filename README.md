@@ -6,7 +6,7 @@ Agent Sessions is a local Rust CLI. It collects from local files and remote mach
 
 ## What it does
 
-- Collects Claude Code, Codex, Cursor and Pi conversations.
+- Collects Claude Code, Codex, Cursor, Pi and Antigravity CLI conversations.
 - Links T3 Code orchestration metadata to the underlying agent Sessions.
 - Imports ChatGPT exports and captured browser evidence.
 - Preserves original records while producing Markdown grouped by Project or workday.

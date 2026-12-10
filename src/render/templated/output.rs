@@ -97,6 +97,7 @@ pub(super) fn preflight_output(
                     codex: host.codex_root.clone().unwrap_or(defaults.codex),
                     pi: host.pi_root.clone().unwrap_or(defaults.pi),
                     cursor: host.cursor_root.clone().unwrap_or(defaults.cursor),
+                    agy: host.agy_root.clone().unwrap_or(defaults.agy),
                     t3: host.t3_root.clone().unwrap_or(defaults.t3),
                     chatgpt: host.chatgpt_root.clone().unwrap_or(defaults.chatgpt),
                     t3_explicit: host.t3_root.is_some(),
@@ -109,6 +110,7 @@ pub(super) fn preflight_output(
             store.codex,
             store.pi,
             store.cursor,
+            store.agy,
             store.t3.join("userdata"),
             store.chatgpt,
         ] {

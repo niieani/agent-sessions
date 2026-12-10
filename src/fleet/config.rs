@@ -34,6 +34,8 @@ pub struct HostConfig {
     pub pi_root: Option<PathBuf>,
     /// Cursor Store database override.
     pub cursor_root: Option<PathBuf>,
+    /// Antigravity CLI Store root override (default: `~/.gemini/antigravity-cli`).
+    pub agy_root: Option<PathBuf>,
     /// T3 Store base override (contains `userdata/statev2.sqlite`).
     pub t3_root: Option<PathBuf>,
     pub chatgpt_root: Option<PathBuf>,
@@ -44,25 +46,20 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
-    /// The localhost entry `pull` synthesizes when no config file exists.
-    pub fn localhost(
-        name: String,
-        claude_root: Option<PathBuf>,
-        codex_root: Option<PathBuf>,
-        pi_root: Option<PathBuf>,
-        cursor_root: Option<PathBuf>,
-        t3_root: Option<PathBuf>,
-        chatgpt_root: Option<PathBuf>,
-    ) -> Self {
+    /// The localhost entry `pull` synthesizes when no config file exists:
+    /// this machine, default Store roots. Callers set root overrides with
+    /// struct-update syntax.
+    pub fn localhost(name: String) -> Self {
         Self {
             name,
             ssh: None,
-            claude_root,
-            codex_root,
-            pi_root,
-            cursor_root,
-            t3_root,
-            chatgpt_root,
+            claude_root: None,
+            codex_root: None,
+            pi_root: None,
+            cursor_root: None,
+            agy_root: None,
+            t3_root: None,
+            chatgpt_root: None,
             remote_bin: None,
             unreachable_grace: None,
         }
@@ -88,6 +85,9 @@ impl HostConfig {
         if let Some(root) = &self.cursor_root {
             roots.cursor = root.clone();
         }
+        if let Some(root) = &self.agy_root {
+            roots.agy = root.clone();
+        }
         if let Some(root) = &self.t3_root {
             roots.t3 = root.clone();
             roots.t3_explicit = true;
@@ -108,6 +108,7 @@ impl HostConfig {
             crate::adapters::codex::SOURCE => self.codex_root.as_deref(),
             crate::adapters::pi::SOURCE => self.pi_root.as_deref(),
             crate::adapters::cursor::SOURCE => self.cursor_root.as_deref(),
+            crate::adapters::agy::SOURCE => self.agy_root.as_deref(),
             crate::adapters::t3::SOURCE => self.t3_root.as_deref(),
             "chatgpt" => self.chatgpt_root.as_deref(),
             _ => None,

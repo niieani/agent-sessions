@@ -1,0 +1,125 @@
+# Antigravity CLI (`agy`) — native format reference
+
+Reference for the Antigravity CLI Adapter (`src/adapters/agy.rs`). Terms per [CONTEXT.md](../../CONTEXT.md).
+
+**Knowledge provenance**: assembled 2026-12-10 from stores written by agy 1.5.x and 1.1.x, plus short smoke sessions run to cover a resumed conversation, shell commands, a file edit and a subagent. The format is undocumented upstream; everything here is observed. Examples are synthetic.
+
+## 1. Store layout
+
+```
+~/.gemini/antigravity-cli/                 # the Store root (`agy-root`)
+  brain/<conversation-id>/
+    .system_generated/
+      logs/transcript_full.jsonl           # the readable step stream — the Capture body
+      logs/transcript.jsonl                # same stream, long contents cut to "<truncated N bytes>"
+      logs/chunks/transcript{,_full}/NNNNNNNN.jsonl   # the same lines, chunked
+      steps/<step index>/output.txt        # full output of one tool step
+      messages/<message id>.json           # inter-agent and system message queue
+      messages/read.json                   # { "<message id>": true, … }
+      subagents/<child id>.json            # one per subagent this conversation spawned
+    <agent artifacts>                      # plans, task lists; on some 1.1.x sessions a small .git
+  conversation_summaries.db                # SQLite: one row per conversation
+  conversations/<id>.db                    # SQLite + protobuf working state (not captured)
+  implicit/, cache/, log/, …               # not session content
+```
+
+The Antigravity IDE and desktop app keep their data in `~/.gemini/antigravity/`; those conversations are encrypted and out of scope.
+
+A few brain folders have no `logs/` at all (artifact-only folders, or a conversation whose state lives only in `conversations/<id>.db`). They are not Sessions.
+
+### `conversation_summaries.db`
+
+Table `conversation_summaries`, keyed by `conversation_id`. Columns used: `workspace_uris` (JSON array of `file://` URIs — the working directory), `parent_conversation_id` (empty unless a subagent), `nesting_depth`, `agent_name` (subagent type), `title` (empty for CLI sessions), `last_modified_time` (`YYYY-MM-DD HH:MM:SS.ffffff+00:00`). Others: `preview`, `step_count`, `status`, `project_id` (`default-cli-project` unless `--project`), `last_user_input_time`, `app_data_dir`, and on 1.5.x `raw_summary` (protobuf blob) and `group_id`. The table also holds rows for IDE conversations whose transcripts are elsewhere, and an FTS index. On 1.1.x the table exists but is often empty.
+
+The database runs in WAL mode while agy is active; the Adapter opens it read-only (`mode=ro`, falling back to `immutable=1` only while the WAL is idle).
+
+## 2. Identity and growth
+
+- **Native id**: the conversation id (a UUID), the brain folder name.
+- **Resume**: `agy -r <id>` / `--continue` appends steps to the same `transcript_full.jsonl`. A resumed Session is one growing file; its Capture is superseded by Dialog coverage like other append-oriented Sources.
+- **Removal**: `agy conversations compact` (idle ≥ 10 minutes, keeps backups) and `agy conversations clean` can remove sessions from the Store.
+- **Subagents** are conversations of their own with their own brain folder (§5).
+
+## 3. Step records
+
+One JSON object per line. Common keys: `step_index`, `source` (`USER_EXPLICIT`, `MODEL`, `SYSTEM`), `type`, `status` (`DONE`, `ERROR`, `RUNNING`), `created_at` (UTC, RFC 3339). Model steps add `model`, token counts and optional `thinking`; errors carry `error`. File order is write order: `step_index` can be out of order or skip values, so the Adapter never sorts by it.
+
+```json
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-07-01T17:00:00Z","content":"<USER_REQUEST>\nList the files.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-07-01T10:00:00-07:00.\n</ADDITIONAL_METADATA>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-07-01T17:00:01Z","model":"gemini-example","tool_calls":[{"name":"list_dir","args":{"DirectoryPath":"/workspace/example-app"}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-07-01T17:00:02Z","content":"Created At: …\n{\"name\":\"package.json\", \"sizeBytes\":\"312\"}"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-07-01T17:00:03Z","model":"gemini-example","content":"The root holds `package.json`."}
+```
+
+Two generations of `type`:
+
+| Generation | Types |
+| --- | --- |
+| 1.5.x | `USER_INPUT`, `PLANNER_RESPONSE`, `SYSTEM_MESSAGE`, `GENERIC` (every tool result) |
+| 1.1.x, and older sessions on 1.5.x machines | typed results `VIEW_FILE`, `RUN_COMMAND`, `LIST_DIRECTORY`, `GREP_SEARCH`, `CODE_ACTION`, plus `CONVERSATION_HISTORY`, `CHECKPOINT`, `ERROR_MESSAGE`, `EPHEMERAL_MESSAGE` |
+
+1.1.x `PLANNER_RESPONSE` steps carry no `model`. Tool names differ between generations (`view_file`, `write_to_file`, `list_dir` vs. `read_file`, `write_file`, `edit_file`).
+
+## 4. Extraction
+
+| Step | Projection |
+| --- | --- |
+| `USER_INPUT` | user Message: the text inside `<USER_REQUEST>` only. `<ADDITIONAL_METADATA>` (local time) and `<USER_SETTINGS_CHANGE>` (model switches) are harness text. Content without the envelope is kept whole, with a warning. |
+| `PLANNER_RESPONSE` | assistant Message from `content` when non-empty; each `tool_calls` entry is one omitted Action; `thinking` is dropped. |
+| model steps after a `PLANNER_RESPONSE` | the calls' results, paired in order; never Dialog. An `invoke_subagent` result names the child (§5). |
+| `SYSTEM_MESSAGE` | harness event, except one sent by the Session's own parent: that is the parent's instruction, a user Message rendered `<parent>`. |
+| `CHECKPOINT`, `CONVERSATION_HISTORY`, `EPHEMERAL_MESSAGE`, `ERROR_MESSAGE` | harness events, omitted. A `CHECKPOINT` is a context-compaction summary ("The earlier parts of this conversation have been truncated…"). |
+
+`SYSTEM_MESSAGE` content wraps one queued message:
+
+```
+The following is a <SYSTEM_MESSAGE> not actually sent by the user. …
+
+<SYSTEM_MESSAGE>
+[Message] timestamp=2026-07-01T17:00:09Z sender=<conversation id | system | <id>/task-N> priority=MESSAGE_PRIORITY_HIGH content=<text>
+</SYSTEM_MESSAGE>
+```
+
+- **Starting model**: the first `PLANNER_RESPONSE` `model`, else the model name a `<USER_SETTINGS_CHANGE>` block switched to (``The user changed setting `Model Selection` from None to Gemini Example Pro (High). …``).
+- **Working directory**: the summaries row's first `file://` `workspace_uris` entry (percent-decoded), else the parent's `subagents/<id>.json` `workspaceUris`, else the first `run_command` `Cwd`, else the first `list_dir` `DirectoryPath` / `grep_search` `SearchPath`. Capture admission uses the same order.
+- **File facts**: `edit_file`/`write_file`/`write_to_file` paths are `patchedFiles`; `read_file`/`view_file` paths are `referencedFiles`.
+- **Title**: the row's `title` when non-empty (never on CLI rows so far).
+
+## 5. Subagents
+
+The parent's `invoke_subagent` call (`Prompt`, `Role`, `TypeName`) is answered by a result step naming the child:
+
+```
+Created the following subagent:
+{
+  "conversationId":  "<child id>",
+  "logAbsoluteUri":  "file:///home/example/.gemini/antigravity-cli/brain/<child id>/.system_generated/logs/transcript.jsonl",
+  "workspaceUris":  ["file:///tmp/agy-smoke"]
+}
+```
+
+The parent's `subagents/<child id>.json` records the same link:
+
+```json
+{"conversationId":"<child id>","subagentDescriptor":{"typeName":"research","role":"Line Counter"},"state":"SUBAGENT_STATE_ALIVE","spawnStepIndex":10,"workspaceUris":["file:///tmp/agy-smoke"]}
+```
+
+`spawnStepIndex` is the result step's index. The child's summaries row carries `parent_conversation_id`, `nesting_depth` and `agent_name`. The child's first step is a `SYSTEM_MESSAGE` from the parent carrying the prompt; it reports back with a `send_message` tool call that reaches the parent as a later `SYSTEM_MESSAGE` (and as `messages/<id>.json` on both sides).
+
+- **Parent References**: each `subagents/*.json`, with instructions from the `invoke_subagent` call answered at `spawnStepIndex` and the spawn time of that result step; plus any `invoke_subagent` result naming a child no file records.
+- **Child Parent fact**: the row's `parent_conversation_id`, else the parent's `subagents/<id>.json` (`spawnedBy` in the Capture), else an opening `SYSTEM_MESSAGE` sent by another conversation id (1.1.x stores without rows). Description is the descriptor `role`, type its `typeName` (else the row's `agent_name`), depth the row's `nesting_depth` (else 1).
+
+## 6. Capture
+
+The body is `transcript_full.jsonl`, verbatim. The sidecar's `nativeMeta` holds what Extract needs:
+
+```json
+{
+  "summary": { "conversation_id": "…", "workspace_uris": "[\"file:///tmp/agy-smoke\"]", "raw_summary": { "base64": "…" }, … },
+  "subagents": { "<child id>.json": { … } },
+  "messages": { "<message id>.json": { … }, "read.json": { … } },
+  "spawnedBy": { "conversationId": "<parent id>", "subagent": { … } }
+}
+```
+
+`summary` is `null` without a row; `spawnedBy` is present only for a child. A metadata file that does not parse is kept as its text. The metadata revision (`nativeMetaMtimeMs`/`nativeMetaSize`) is per Session — the newest of the row's `last_modified_time` and the files' mtimes, and the projection's JSON size — so activity in one conversation never re-enumerates the others.

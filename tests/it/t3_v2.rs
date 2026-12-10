@@ -436,7 +436,7 @@ fn full_source_pull_reopens_bookmark_and_is_idempotent() {
         .unwrap();
     let body = std::fs::read(&cap.body_path).unwrap();
     let missing = d.path().join("missing");
-    std::fs::write(a.path().join("config.toml"),format!("[[host]]\nname='host'\nt3-root={:?}\nclaude-root={:?}\ncodex-root={:?}\npi-root={:?}\ncursor-root={:?}\n", d.path().to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap())).unwrap();
+    std::fs::write(a.path().join("config.toml"),format!("[[host]]\nname='host'\nt3-root={:?}\nclaude-root={:?}\ncodex-root={:?}\npi-root={:?}\ncursor-root={:?}\nagy-root={:?}\n", d.path().to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap(),missing.to_str().unwrap())).unwrap();
     archive
         .db()
         .unwrap()

@@ -57,6 +57,7 @@ pub fn collect(archive: &Archive, store: &Path) -> anyhow::Result<agent_sessions
         codex: missing.clone(),
         pi: missing.clone(),
         cursor: missing.clone(),
+        agy: missing.clone(),
         t3: missing,
         t3_explicit: false,
         chatgpt: store.to_path_buf(),

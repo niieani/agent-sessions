@@ -30,6 +30,7 @@ pub fn empty_roots(base: &Path) -> StoreRoots {
         codex: base.join("no-codex-store"),
         pi: base.join("no-pi-store"),
         cursor: base.join("no-cursor-store/state.vscdb"),
+        agy: base.join("no-agy-store"),
         t3: base.join("no-t3-store"),
         chatgpt: base.join("no-chatgpt-store"),
         t3_explicit: false,
