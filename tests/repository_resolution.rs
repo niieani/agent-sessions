@@ -315,7 +315,7 @@ fn ssh_pull_backfills_expired_native_sessions_after_handshake() {
         .unwrap();
     drop(sql);
     fs::remove_dir_all(store).unwrap();
-    let mut host = HostConfig::localhost("remote".into(), None, None, None, None, None, None);
+    let mut host = HostConfig::localhost("remote".into());
     host.ssh = Some("fake".into());
     host.remote_bin = Some(env!("CARGO_BIN_EXE_agent-sessions").into());
     let stats = pull_hosts(

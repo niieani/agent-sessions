@@ -76,6 +76,7 @@ fn bundle_collection_accumulates_pages_without_losing_older_unique_messages() {
             claude: empty.clone(),
             codex: empty.clone(),
             cursor: empty.clone(),
+            agy: empty.clone(),
             pi: empty.clone(),
             t3: empty,
             t3_explicit: false,
@@ -146,6 +147,7 @@ fn edited_opening_message_creates_independent_sessions_without_empty_root_views(
         claude: empty.clone(),
         codex: empty.clone(),
         cursor: empty.clone(),
+        agy: empty.clone(),
         pi: empty.clone(),
         t3: empty,
         t3_explicit: false,
@@ -177,6 +179,7 @@ fn exclusions_admit_incomplete_history_using_archive_context() {
         codex: missing.clone(),
         pi: missing.clone(),
         cursor: missing.clone(),
+        agy: missing.clone(),
         t3: missing,
         t3_explicit: false,
     };
@@ -245,15 +248,16 @@ fn exclusions_admit_incomplete_history_using_archive_context() {
                 .unwrap()
                 .execute_batch(include_str!("fixtures/t3/v2-schema.sql"))
                 .unwrap();
-            let host = agent_sessions::fleet::HostConfig::localhost(
-                "fixture".into(),
-                Some(roots.claude.clone()),
-                Some(roots.codex.clone()),
-                Some(roots.pi.clone()),
-                Some(roots.cursor.clone()),
-                Some(t3),
-                Some(store.clone()),
-            );
+            let host = agent_sessions::fleet::HostConfig {
+                claude_root: Some(roots.claude.clone()),
+                codex_root: Some(roots.codex.clone()),
+                pi_root: Some(roots.pi.clone()),
+                cursor_root: Some(roots.cursor.clone()),
+                agy_root: Some(roots.agy.clone()),
+                t3_root: Some(t3),
+                chatgpt_root: Some(store.clone()),
+                ..agent_sessions::fleet::HostConfig::localhost("fixture".into())
+            };
             let stats = agent_sessions::fleet::pull_hosts(
                 &archive,
                 &[host],

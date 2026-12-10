@@ -25,6 +25,7 @@ pub struct StoreRoots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub cursor: PathBuf,
+    pub agy: PathBuf,
     pub t3: PathBuf,
     pub chatgpt: PathBuf,
     /// Whether the T3 Store base was explicitly configured. A missing
@@ -39,6 +40,7 @@ impl Default for StoreRoots {
             codex: crate::adapters::codex::default_store_root(),
             pi: crate::adapters::pi::default_store_root(),
             cursor: crate::adapters::cursor::default_store_root(),
+            agy: crate::adapters::agy::default_store_root(),
             t3: crate::adapters::t3::default_store_root(),
             chatgpt: PathBuf::from(std::env::var_os("HOME").expect("HOME required"))
                 .join(".local/share/chatgpt-tools/captures"),
@@ -56,6 +58,7 @@ impl StoreRoots {
             crate::adapters::codex::SOURCE => Some(&self.codex),
             crate::adapters::pi::SOURCE => Some(&self.pi),
             crate::adapters::cursor::SOURCE => Some(&self.cursor),
+            crate::adapters::agy::SOURCE => Some(&self.agy),
             crate::adapters::t3::SOURCE => Some(&self.t3),
             "chatgpt" => Some(&self.chatgpt),
             _ => None,
@@ -578,6 +581,7 @@ mod busy_capture_tests {
             codex: dir.path().join("missing-codex"),
             pi: dir.path().join("missing-pi"),
             cursor: dir.path().join("missing-cursor"),
+            agy: dir.path().join("missing-agy"),
             t3: dir.path().join("missing-t3"),
             chatgpt: dir.path().join("missing-chatgpt"),
             t3_explicit: false,

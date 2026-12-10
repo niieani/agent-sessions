@@ -45,6 +45,7 @@ fn all_source_roots() -> (tempfile::TempDir, StoreRoots) {
         stores,
         StoreRoots {
             chatgpt: claude.parent().unwrap().join("no-chatgpt-store"),
+            agy: claude.parent().unwrap().join("no-agy-store"),
             claude,
             codex,
             pi,

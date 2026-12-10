@@ -53,10 +53,7 @@ fn fleet_config_rejects_invalid_input_and_preserves_source_roots() {
         "#,
     )
     .unwrap();
-    assert_eq!(
-        config.hosts[0],
-        HostConfig::localhost("central".into(), None, None, None, None, None, None)
-    );
+    assert_eq!(config.hosts[0], HostConfig::localhost("central".into()));
     assert_eq!(
         config.hosts[1].codex_root.as_deref(),
         Some(Path::new("/stores/codex"))
@@ -149,6 +146,7 @@ fn one_failing_host_does_not_abort_the_pull() {
         codex-root = {missing_root:?}
         pi-root = {missing_root:?}
         cursor-root = {missing_root:?}
+        agy-root = {missing_root:?}
         t3-root = {missing_root:?}
         "#,
         claude_root = store.path().to_string_lossy(),
@@ -282,6 +280,7 @@ fn live_pull_over_ssh_localhost() {
         codex-root = {missing_root:?}
         pi-root = {missing_root:?}
         cursor-root = {missing_root:?}
+        agy-root = {missing_root:?}
         t3-root = {missing_root:?}
         remote-bin = {remote_bin:?}
         "#,

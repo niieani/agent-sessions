@@ -26,7 +26,7 @@ The collector deploys a binary to compatible same-platform SSH Hosts when needed
 
 An SSH Host that cannot be reached is skipped within its effective grace period; once overdue, it makes the Pull fail. Authentication and host-key errors are failures, not unreachable-host grace cases. Durations accept an integer followed by `ms`, `s`, `m`, `h` or `d`. `host-pulls.json` preserves fleet health history across index rebuilds.
 
-Per-Host Store overrides are `claude-root`, `codex-root`, `pi-root`, `cursor-root`, `t3-root` and `chatgpt-root`. `cursor-root` names the database file; `t3-root` names the base containing `userdata/statev2.sqlite`. Configured local Hosts use these fields rather than the synthesized-localhost CLI root overrides.
+Per-Host Store overrides are `claude-root`, `codex-root`, `pi-root`, `cursor-root`, `agy-root`, `t3-root` and `chatgpt-root`. `agy-root` names the Antigravity CLI base (default `~/.gemini/antigravity-cli`), containing `brain/` and `conversation_summaries.db`. `cursor-root` names the database file; `t3-root` names the base containing `userdata/statev2.sqlite`. Configured local Hosts use these fields rather than the synthesized-localhost CLI root overrides.
 
 ## Workdays and Views
 

@@ -103,6 +103,9 @@ enum Command {
         /// Cursor Store database (default: the platform Cursor state.vscdb).
         #[arg(long, value_name = "FILE")]
         cursor_root: Option<PathBuf>,
+        /// Antigravity CLI Store root (default: ~/.gemini/antigravity-cli).
+        #[arg(long, value_name = "DIR")]
+        agy_root: Option<PathBuf>,
         /// T3 Store base (default: ~/.t3; Store at userdata/statev2.sqlite).
         #[arg(long, value_name = "DIR")]
         t3_root: Option<PathBuf>,
@@ -114,7 +117,7 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         host: Option<String>,
         /// Re-enumerate this Source on every Host, ignoring its Bookmark.
-        #[arg(long, value_parser = ["claude", "codex", "pi", "cursor", "t3", "chatgpt"])]
+        #[arg(long, value_parser = ["claude", "codex", "pi", "cursor", "agy", "t3", "chatgpt"])]
         full_source: Option<String>,
         /// Also regenerate Views after ingesting.
         #[arg(long)]
@@ -137,7 +140,7 @@ enum Command {
         exclude_path: Vec<String>,
         #[arg(long, hide = true)]
         skip_repository_lookup: bool,
-        /// Export one Source (`claude`, `codex`, or `pi`). Required with
+        /// Export one Source (`claude`, `codex`, `pi`, `cursor`, `agy`, `t3`, or `chatgpt`). Required with
         /// `--since`, because Bookmarks are per Source. Omit for a full
         /// export of every available Source.
         #[arg(long, value_name = "SOURCE")]
@@ -160,6 +163,9 @@ enum Command {
         /// Cursor Store database (default: the platform Cursor state.vscdb).
         #[arg(long, value_name = "FILE")]
         cursor_root: Option<PathBuf>,
+        /// Antigravity CLI Store root (default: ~/.gemini/antigravity-cli).
+        #[arg(long, value_name = "DIR")]
+        agy_root: Option<PathBuf>,
         /// T3 Store base (default: ~/.t3; Store at userdata/statev2.sqlite).
         #[arg(long, value_name = "DIR")]
         t3_root: Option<PathBuf>,
@@ -310,6 +316,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             codex_root,
             pi_root,
             cursor_root,
+            agy_root,
             t3_root,
             chatgpt_root,
             host,
@@ -319,15 +326,16 @@ pub fn run() -> anyhow::Result<ExitCode> {
             let archive = Archive::open(&archive.archive)?;
             let hosts = match FleetConfig::load(archive.root())? {
                 Some(config) if !config.hosts.is_empty() => config.hosts,
-                _ => vec![HostConfig::localhost(
-                    host.unwrap_or_else(pull::local_hostname),
+                _ => vec![HostConfig {
                     claude_root,
                     codex_root,
                     pi_root,
                     cursor_root,
+                    agy_root,
                     t3_root,
                     chatgpt_root,
-                )],
+                    ..HostConfig::localhost(host.unwrap_or_else(pull::local_hostname))
+                }],
             };
             let self_binary = std::env::current_exe().context("locating agent-sessions binary")?;
             let fleet = pull_hosts(
@@ -418,6 +426,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             codex_root,
             pi_root,
             cursor_root,
+            agy_root,
             t3_root,
             chatgpt_root,
             host,
@@ -434,6 +443,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
             }
             if let Some(root) = cursor_root {
                 roots.cursor = root;
+            }
+            if let Some(root) = agy_root {
+                roots.agy = root;
             }
             if let Some(root) = t3_root {
                 roots.t3 = root;

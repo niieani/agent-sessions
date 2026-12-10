@@ -7,7 +7,7 @@ A durable, tool-independent archive of the conversations a user has with AI agen
 ### Sources & ingestion
 
 **Source**:
-One supported native producer whose Store contributes Sessions or Augmentations to the Archive. A Source may be an agent vendor (Claude Code, Codex, Cursor, VS Code, Pi), an Orchestrator (T3 Code), or a Hosted Source (ChatGPT).
+One supported native producer whose Store contributes Sessions or Augmentations to the Archive. A Source may be an agent vendor (Claude Code, Codex, Cursor, VS Code, Pi, Antigravity CLI), an Orchestrator (T3 Code), or a Hosted Source (ChatGPT).
 _Avoid_: agent, vendor, tool, client
 
 **Hosted Source**:

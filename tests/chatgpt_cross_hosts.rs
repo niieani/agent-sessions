@@ -30,6 +30,7 @@ fn contributing_hosts_preserve_all_branches_in_database_status_and_render() {
             codex: missing.clone(),
             pi: missing.clone(),
             cursor: missing.clone(),
+            agy: missing.clone(),
             t3: missing,
             t3_explicit: false,
         };
