@@ -375,6 +375,10 @@ pub trait Adapter {
     /// Source name: `claude`, `codex`, `pi`, `cursor`, `agy`, `vscode`.
     fn source(&self) -> &'static str;
 
+    /// The Source's built-in display name (Views' `source_name`);
+    /// `[views] source-names` overrides it.
+    fn display_name(&self) -> &'static str;
+
     /// Whether `superseded_native_id` is a Source-format identity bug that
     /// the canonical Capture can authoritatively retire.
     fn validates_superseded_identity(
@@ -469,6 +473,11 @@ pub trait Adapter {
 /// found on disk back to their Adapter's `extract`. `None` for a Source
 /// whose Adapter hasn't landed yet: its Captures are preserved and simply
 /// skipped until it does.
+/// Display name for a Source: its Adapter's built-in name, if it has one.
+pub fn display_name(source: &str) -> Option<&'static str> {
+    adapter_for(source).map(|adapter| adapter.display_name())
+}
+
 pub fn adapter_for(source: &str) -> Option<&'static dyn Adapter> {
     match source {
         "chatgpt" => Some(&crate::chatgpt::ChatGptAdapter),

@@ -14,7 +14,10 @@
 //! are never Dialog. `SYSTEM_MESSAGE`, `CHECKPOINT`, `CONVERSATION_HISTORY`,
 //! `EPHEMERAL_MESSAGE` and `ERROR_MESSAGE` are harness events, except that a
 //! `SYSTEM_MESSAGE` sent by a subagent's own parent is that parent's
-//! instruction (rendered as `<parent>`).
+//! instruction (rendered as `<parent>`), and a subagent's `send_message` to
+//! its parent is its reply. Wrappers an Orchestrator puts inside
+//! `<USER_REQUEST>` are kept: a linked T3 Thread supplies the user's words at
+//! read time (`archive::db::user_words`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -41,6 +44,10 @@ const ADAPTER_VERSION: u32 = 1;
 const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 const SUMMARIES_DB: &str = "conversation_summaries.db";
 const SUMMARIES_TABLE: &str = "conversation_summaries";
+/// T3 Code runs `agy acp` with one data root per provider instance:
+/// `<t3-root>/userdata/providers/antigravity/<instance>/antigravity-acp`.
+const T3_PROVIDERS_DIR: &str = "userdata/providers/antigravity";
+const T3_ACP_DIR: &str = "antigravity-acp";
 
 /// Default Store root on a Host.
 pub fn default_store_root() -> PathBuf {
@@ -50,9 +57,33 @@ pub fn default_store_root() -> PathBuf {
     home.join(".gemini").join("antigravity-cli")
 }
 
+/// Every agy Store root on a Host: the CLI root, then each T3 provider
+/// instance's `antigravity-acp` root found under the T3 root, in path order.
+/// Conversation ids are UUIDs, so Sessions from different roots never share
+/// an identity; each Capture's native path records the root it came from.
+pub fn store_roots(agy_root: &Path, t3_root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![agy_root.to_path_buf()];
+    let providers = t3_root.join(T3_PROVIDERS_DIR);
+    let Ok(entries) = std::fs::read_dir(&providers) else {
+        return roots;
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join(T3_ACP_DIR))
+        .filter(|root| root.is_dir())
+        .collect();
+    found.sort();
+    roots.extend(found);
+    roots
+}
+
 pub struct AgyAdapter;
 
 impl Adapter for AgyAdapter {
+    fn display_name(&self) -> &'static str {
+        "Antigravity"
+    }
+
     fn source(&self) -> &'static str {
         SOURCE
     }
@@ -558,11 +589,29 @@ fn extract_conversation<R: std::io::BufRead>(
                 for call in record["tool_calls"].as_array().into_iter().flatten() {
                     let name = call["name"].as_str().unwrap_or_default().to_owned();
                     collect_file_facts(&name, &call["args"], &mut facts);
+                    // A subagent's report to its parent is its reply, as a
+                    // Claude subagent's result is; the parent only receives
+                    // it as a harness SYSTEM_MESSAGE, which stays omitted.
+                    let report = (name == "send_message"
+                        && parent.is_some()
+                        && call["args"]["Recipient"].as_str() == parent.as_deref())
+                    .then(|| nonempty(&call["args"]["Message"]))
+                    .flatten();
+                    if let Some(report) = report {
+                        messages.push(Message {
+                            role: Role::Assistant,
+                            kind: MessageKind::Dialog,
+                            text: report.to_owned(),
+                            timestamp_ms: ts,
+                            actions_before: std::mem::take(&mut pending_actions),
+                        });
+                    } else {
+                        pending_actions += 1;
+                    }
                     pending_calls.push_back(PendingCall {
                         name,
                         args: call["args"].clone(),
                     });
-                    pending_actions += 1;
                 }
             }
             "SYSTEM_MESSAGE" => {
@@ -816,6 +865,16 @@ mod tests {
             Some("Gemini Example (High)")
         );
         assert_eq!(user_request_text("plain text"), "plain text");
+    }
+
+    #[test]
+    fn every_source_ships_a_display_name() {
+        assert_eq!(super::super::display_name(SOURCE), Some("Antigravity"));
+        assert_eq!(super::super::display_name("t3"), Some("T3 Code"));
+        for source in super::super::AVAILABLE_SOURCES {
+            assert!(super::super::display_name(source).is_some_and(|name| !name.is_empty()));
+        }
+        assert_eq!(super::super::display_name("unknown"), None);
     }
 
     #[test]

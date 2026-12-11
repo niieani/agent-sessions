@@ -102,6 +102,20 @@ impl HostConfig {
         self.remote_bin.as_deref().unwrap_or(DEFAULT_REMOTE_BIN)
     }
 
+    /// Root flags a source-scoped remote export needs: the Source's own
+    /// configured root, plus the T3 root for agy, whose T3-run sessions live
+    /// under T3's provider folders.
+    pub(super) fn export_root_overrides<'a>(&'a self, source: &'a str) -> Vec<(&'a str, &'a Path)> {
+        let mut flags = vec![source];
+        if source == crate::adapters::agy::SOURCE {
+            flags.push(crate::adapters::t3::SOURCE);
+        }
+        flags
+            .into_iter()
+            .filter_map(|flag| Some((flag, self.source_root_override(flag)?)))
+            .collect()
+    }
+
     pub(super) fn source_root_override(&self, source: &str) -> Option<&Path> {
         match source {
             crate::adapters::claude::SOURCE => self.claude_root.as_deref(),

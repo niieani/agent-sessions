@@ -16,7 +16,7 @@ pub fn remote_export_command(
     host_name: &str,
     source: &str,
     since: Option<i64>,
-    source_root: Option<&Path>,
+    source_roots: &[(&str, &Path)],
 ) -> String {
     let mut cmd = format!(
         "{} export --host {} --source {}",
@@ -27,9 +27,9 @@ pub fn remote_export_command(
     if let Some(since) = since {
         cmd.push_str(&format!(" --since {since}"));
     }
-    if let Some(root) = source_root {
+    for (flag, root) in source_roots {
         cmd.push_str(&format!(
-            " --{source}-root {}",
+            " --{flag}-root {}",
             shell_quote(&root.to_string_lossy())
         ));
     }

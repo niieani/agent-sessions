@@ -107,6 +107,8 @@ changes. Assistant messages carry provider, model, usage, and computed cost.
 records only the `<USER_SETTINGS_CHANGE>` model name in user input. Tool-call
 arguments name edited (`edit_file`, `write_file`, `write_to_file`) and read
 (`read_file`, `view_file`) paths.
+Conversations T3 Code runs live under T3's provider roots and link to their
+T3 Thread, which supplies the user's exact words.
 
 ### Cursor
 
