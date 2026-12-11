@@ -25,6 +25,16 @@ Reference for the Antigravity CLI Adapter (`src/adapters/agy.rs`). Terms per [CO
 
 The Antigravity IDE and desktop app keep their data in `~/.gemini/antigravity/`; those conversations are encrypted and out of scope.
 
+T3 Code runs agy itself (`agy acp`) with its own data root per provider instance. Each has the same layout as the CLI root:
+
+```
+~/.t3/userdata/providers/antigravity/<instance hash>/
+  antigravity-acp/                         # an agy Store root: brain/, conversation_summaries.db, conversations/, …
+  config/, usage-home/, GEMINI.md, …       # T3's provider settings — not session content
+```
+
+The agy Source enumerates the CLI root and every `<t3-root>/userdata/providers/antigravity/*/antigravity-acp` as one Source (§7). Conversation ids are UUIDs, so the roots never share an identity; a Capture's `nativePath` shows which root it came from.
+
 A few brain folders have no `logs/` at all (artifact-only folders, or a conversation whose state lives only in `conversations/<id>.db`). They are not Sessions.
 
 ### `conversation_summaries.db`
@@ -107,6 +117,7 @@ The parent's `subagents/<child id>.json` records the same link:
 `spawnStepIndex` is the result step's index. The child's summaries row carries `parent_conversation_id`, `nesting_depth` and `agent_name`. The child's first step is a `SYSTEM_MESSAGE` from the parent carrying the prompt; it reports back with a `send_message` tool call that reaches the parent as a later `SYSTEM_MESSAGE` (and as `messages/<id>.json` on both sides).
 
 - **Parent References**: each `subagents/*.json`, with instructions from the `invoke_subagent` call answered at `spawnStepIndex` and the spawn time of that result step; plus any `invoke_subagent` result naming a child no file records.
+- **Report**: the child's `send_message` call (`{"Recipient": "<parent id>", "Message": "notes.txt has 3 lines."}`) is its reply. Its `Message` becomes an assistant Message in the child at that point, as a Claude subagent's result appears, and is not counted as an omitted Action. The parent sees it only as a harness `SYSTEM_MESSAGE`, which stays omitted, so the report is not duplicated.
 - **Child Parent fact**: the row's `parent_conversation_id`, else the parent's `subagents/<id>.json` (`spawnedBy` in the Capture), else an opening `SYSTEM_MESSAGE` sent by another conversation id (1.1.x stores without rows). Description is the descriptor `role`, type its `typeName` (else the row's `agent_name`), depth the row's `nesting_depth` (else 1).
 
 ## 6. Capture
@@ -123,3 +134,33 @@ The body is `transcript_full.jsonl`, verbatim. The sidecar's `nativeMeta` holds 
 ```
 
 `summary` is `null` without a row; `spawnedBy` is present only for a child. A metadata file that does not parse is kept as its text. The metadata revision (`nativeMetaMtimeMs`/`nativeMetaSize`) is per Session — the newest of the row's `last_modified_time` and the files' mtimes, and the projection's JSON size — so activity in one conversation never re-enumerates the others.
+
+## 7. Conversations run by T3 Code
+
+A T3-run conversation is an ordinary agy Session in a T3 provider root (§1). Two things differ.
+
+**The T3 link.** T3 records no `provider_session_runtime` row for antigravity. The T3 Thread's root provider thread (`orchestration_v2_projection_provider_threads`, no `owner_node_id`) carries the agy conversation id in its payload:
+
+```json
+{"driver": "antigravity", "nativeThreadRef": {"driver": "antigravity", "nativeId": "00000000-0000-4000-8000-000000000001", "strength": "strong"}}
+```
+
+A strong UUID `nativeId` with `driver: "antigravity"` links the Thread to agy Session `00000000-…-000000000001`, as `claudeAgent` and `codex` refs link Claude and Codex Sessions. A Thread that switched providers has one root provider thread per provider; its identities are ambiguous and it links to none of them.
+
+**Injected text.** T3 sends agy the user's message wrapped in its own harness text, so the `<USER_REQUEST>` of a T3-run `USER_INPUT` holds more than the user typed. Today it looks like this, and the wording changes with T3 releases:
+
+```
+<USER_REQUEST>
+<t3_code_instructions>
+…T3's harness instructions…
+</t3_code_instructions>
+
+<user_request>
+Which test covers [quote-1]?
+
+<assistant_citations>…quoted earlier replies, as JSON…</assistant_citations>
+</user_request><runtime_info>…T3's runtime notes…</runtime_info>
+</USER_REQUEST>
+```
+
+T3 keeps the exact message in its own record (`orchestration_v2_projection_messages.payload_json` → `text`, e.g. `Which test covers [the parser](t3-citation://…)?`). Extract does not parse the wrapper: the agy Session keeps the `<USER_REQUEST>` text whole. When the T3 link resolves, readers of the Session's Dialog get the T3 Thread's user messages in place of the agy ones, paired by order when both sides hold the same number of user messages, else by exact text (a T3 message pairs with the next agy user message containing it). A T3-run Session without a resolved link — its Thread not captured yet, or ambiguous — shows the `<USER_REQUEST>` text unchanged. Notices T3 itself sends as user turns (for example a finished delegated task) appear on both sides and stay user Messages.

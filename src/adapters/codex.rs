@@ -65,6 +65,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct CodexAdapter;
 
 impl Adapter for CodexAdapter {
+    fn display_name(&self) -> &'static str {
+        "Codex"
+    }
+
     fn archive_media(&self, capture: &Capture, archive_root: &Path) -> Result<()> {
         super::embedded_media::archive(capture, archive_root)
     }

@@ -60,6 +60,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct T3Adapter;
 
 impl Adapter for T3Adapter {
+    fn display_name(&self) -> &'static str {
+        "T3 Code"
+    }
+
     fn capture_stem(&self, id: &str) -> String {
         crate::adapters::sqlite::capture_stem(id)
     }

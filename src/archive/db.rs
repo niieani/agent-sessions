@@ -32,6 +32,7 @@ mod assignments;
 mod leads;
 mod origins;
 mod recovery;
+mod user_words;
 
 pub const SCHEMA_VERSION: i64 = 19;
 
@@ -2789,7 +2790,17 @@ impl Db {
     }
 
     /// Messages of one session, in conversation order.
+    /// A Session's Dialog as consumers see it: the extracted Messages, with
+    /// user words taken from a linked Orchestrator's own record where the
+    /// provider only holds them wrapped (see `user_words`).
     pub fn messages(&self, session_id: i64) -> Result<Vec<Message>> {
+        let mut messages = self.stored_messages(session_id)?;
+        self.substitute_orchestrator_user_words(session_id, &mut messages)?;
+        Ok(messages)
+    }
+
+    /// The Messages exactly as extracted from the winning Capture.
+    fn stored_messages(&self, session_id: i64) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
             "SELECT role, kind, text, timestamp_ms, actions_before
              FROM messages WHERE session_id = ?1 ORDER BY idx",
@@ -2805,7 +2816,8 @@ impl Db {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        msgs.into_iter()
+        let messages = msgs
+            .into_iter()
             .map(|(role, kind, text, timestamp_ms, actions_before)| {
                 Ok(Message {
                     role: role.parse::<Role>()?,
@@ -2815,7 +2827,8 @@ impl Db {
                     actions_before: actions_before as u32,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(messages)
     }
 
     /// Sessions with at least one timestamped Message in `[start_ms, end_ms)`,
@@ -3605,7 +3618,7 @@ impl Db {
         {
             let orchestrator =
                 self.orchestrator_messages(&orchestrator_source, &orchestrator_native_id)?;
-            let provider = self.messages(session_id)?;
+            let provider = self.stored_messages(session_id)?;
             let chronological = |mut stream: Vec<(Option<i64>, usize, String, String)>| {
                 stream.sort_by_key(|(timestamp, index, _, _)| {
                     (timestamp.unwrap_or(i64::MAX), *index)

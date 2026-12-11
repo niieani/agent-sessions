@@ -41,6 +41,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct PiAdapter;
 
 impl Adapter for PiAdapter {
+    fn display_name(&self) -> &'static str {
+        "Pi"
+    }
+
     fn source(&self) -> &'static str {
         SOURCE
     }

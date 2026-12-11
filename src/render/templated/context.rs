@@ -24,6 +24,7 @@ pub(super) fn template_context(
         .source_names
         .get(&unit.session.source)
         .cloned()
+        .or_else(|| crate::adapters::display_name(&unit.session.source).map(str::to_owned))
         .unwrap_or_else(|| unit.session.source.clone());
     let host_name = config
         .host_names

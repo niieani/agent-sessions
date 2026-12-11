@@ -74,7 +74,7 @@ fn ssh_commands_are_quoted_and_source_scoped() {
             "laptop",
             "claude",
             Some(1755600000000),
-            None,
+            &[],
         ),
         "'.agent-sessions/bin/agent-sessions' export --host 'laptop' --source 'claude' --since 1755600000000"
     );
@@ -84,9 +84,20 @@ fn ssh_commands_are_quoted_and_source_scoped() {
             "my host",
             "pi",
             None,
-            Some(Path::new("/store's root")),
+            &[("pi", Path::new("/store's root"))],
         ),
         r#"'/opt/as' export --host 'my host' --source 'pi' --pi-root '/store'\''s root'"#
+    );
+    // agy also reads T3's provider roots, so its export carries the T3 root.
+    assert_eq!(
+        remote_export_command(
+            "/opt/as",
+            "studio",
+            "agy",
+            None,
+            &[("agy", Path::new("/agy")), ("t3", Path::new("/t3"))],
+        ),
+        "'/opt/as' export --host 'studio' --source 'agy' --agy-root '/agy' --t3-root '/t3'"
     );
     assert_eq!(
         ssh_args("user@laptop.local", "'/opt/as' --version"),
