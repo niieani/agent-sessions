@@ -60,6 +60,6 @@ A policy change rebuilds the derived index on the next Pull. Existing Captures, 
 
 ## Names, templates and integrations
 
-Name Tables map recorded Projects, Hosts and Sources to display names; they do not change native identities. `name-tables` can load generated mappings from files alongside inline configuration. See [specification](../SPEC.md) for the full rendering contract.
+Name Tables map recorded Projects, Hosts and Sources to display names, and `host-machine-ids` maps a Host name to the Machine id used in `session-t3-thread`; they do not change native identities. `name-tables` can load generated mappings from files alongside inline configuration. See [specification](../SPEC.md) for the full rendering contract.
 
 Optional [Session Lead feeds](session-lead-feed.md) attach agent leadership and requester references without changing Message roles. [ChatGPT imports](chatgpt.md) and [Digests](digests.md) have separate setup requirements.

@@ -326,8 +326,12 @@ _Avoid_: theme, format string, profile
 The configured path patterns deciding where each rendered file lands under the View output directory.
 _Avoid_: folder structure, output pattern
 
+**Machine id**:
+The short name another system uses for the machine behind a Host (for example in a T3 Thread reference `<machine>:<thread-id>`). Mapped from the Host name by the `host-machine-ids` Name Table; an unmapped Host is its own Machine id.
+_Avoid_: hostname (that is the Host name)
+
 **Name Table**:
-A configured mapping from a raw Source, Host, or Project path/repository key to the display name Views show for it; unmapped values render raw. Entries come inline from `config.toml` or from Name Table files that an external tool generates; each key has exactly one origin.
+A configured mapping from a raw Source, Host, or Project path/repository key to the display name Views show for it, or from a Host name to its Machine id; unmapped values render raw. Entries come inline from `config.toml` or from Name Table files that an external tool generates; each key has exactly one origin.
 _Avoid_: alias map, lookup, dictionary
 
 **Transcript**:

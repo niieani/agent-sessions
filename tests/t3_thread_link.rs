@@ -118,6 +118,27 @@ fn web_created_thread_links_every_session_day_without_a_session_lead() {
 }
 
 #[test]
+fn orchestrator_link_names_its_host_by_machine_id_from_the_name_table() {
+    let fixture = Fixture::new(&[WEB_THREAD]);
+    fs::write(
+        fixture.root.join("names.toml"),
+        "[host-machine-ids]\nworkstation = \"example-machine\"\n",
+    )
+    .unwrap();
+    let config = fs::read_to_string(fixture.root.join("config.toml")).unwrap();
+    fs::write(
+        fixture.root.join("config.toml"),
+        config.replacen("[views]\n", "[views]\nname-tables = [\"names.toml\"]\n", 1),
+    )
+    .unwrap();
+    render_all(&fixture.archive).unwrap();
+    let expected = format!("session-t3-thread: \"example-machine:{WEB_THREAD}\"");
+    for note in fixture.notes() {
+        assert!(note.contains(&expected), "{note}");
+    }
+}
+
+#[test]
 fn lead_t3_origin_keeps_precedence_over_the_orchestrator_link() {
     let fixture = Fixture::new(&[WEB_THREAD]);
     let lead: SessionLead = serde_json::from_value(json!({

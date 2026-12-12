@@ -284,10 +284,13 @@ fn subagent_context(
 /// other T3-run Session (for example a Thread a person created in the T3 UI,
 /// which no agent leads) falls back to its exact Orchestrator Link, provided
 /// it names exactly one T3 Thread; several Threads stay unresolved rather than
-/// guessing.
+/// guessing. The Link's Host is written as its Machine id from
+/// `host-machine-ids`, so both paths name machines alike; an unmapped Host
+/// stays raw.
 pub(super) fn t3_thread(
     lead: Option<&crate::leads::SessionLead>,
     augmentations: &[Augmentation],
+    machine_ids: &indexmap::IndexMap<String, String>,
 ) -> Option<String> {
     if let Some(origin) = lead
         .and_then(|lead| lead.origin.as_ref())
@@ -302,7 +305,12 @@ pub(super) fn t3_thread(
     let mut threads = augmentations
         .iter()
         .filter(|augmentation| augmentation.source == "t3")
-        .map(|augmentation| format!("{}:{}", augmentation.host, augmentation.thread_id));
+        .map(|augmentation| {
+            let machine = machine_ids
+                .get(&augmentation.host)
+                .unwrap_or(&augmentation.host);
+            format!("{machine}:{}", augmentation.thread_id)
+        });
     let thread = threads.next()?;
     threads.all(|other| other == thread).then_some(thread)
 }
@@ -312,11 +320,12 @@ pub(super) fn add_lead_context(
     context: &mut Value,
     lead: Option<&crate::leads::SessionLead>,
     augmentations: &[Augmentation],
+    machine_ids: &indexmap::IndexMap<String, String>,
     unit: &Unit,
     units: &[Unit],
     targets: &BTreeMap<UnitKey, PathBuf>,
 ) -> anyhow::Result<()> {
-    context["session"]["t3_thread"] = json!(t3_thread(lead, augmentations));
+    context["session"]["t3_thread"] = json!(t3_thread(lead, augmentations, machine_ids));
     context["session"]["led_by"] = match lead {
         Some(lead) => {
             let mut by = serde_json::to_value(&lead.led_by)?;

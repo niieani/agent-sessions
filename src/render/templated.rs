@@ -146,7 +146,15 @@ pub(super) fn render_all_with_options(
             context["source_footnotes"] = footnotes.context();
         }
         let lead = leads.get(&(unit.session.source.clone(), unit.session.native_id.clone()));
-        context::add_lead_context(&mut context, lead, &augmentations, unit, &units, &targets)?;
+        context::add_lead_context(
+            &mut context,
+            lead,
+            &augmentations,
+            &config.views.host_machine_ids,
+            unit,
+            &units,
+            &targets,
+        )?;
         let content = templates.transcript(&context).with_context(|| {
             format!(
                 "rendering {}/{}{}",
