@@ -3,10 +3,10 @@
 use serde_json::Value;
 use std::{fs, path::Path};
 #[test]
-fn full_goldens_differ_only_in_confirmed_origin_hosts_and_archived_media_links() {
+fn full_goldens_differ_only_in_confirmed_origin_hosts_archived_media_links_and_t3_thread_links() {
     let baseline: Value =
         serde_json::from_str(include_str!("goldens/promotion_0_2_3.json")).unwrap();
-    let mut changes = (0, 0, 0);
+    let mut changes = (0, 0, 0, 0);
     for (key, old) in baseline["files"].as_object().unwrap() {
         let (source, path) = key.split_once('/').unwrap();
         let actual = fs::read_to_string(
@@ -30,6 +30,10 @@ fn full_goldens_differ_only_in_confirmed_origin_hosts_and_archived_media_links()
             expected=expected.replace("[image]","![Image](../../media/sha256/4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6.png)");
             changes.2 += 1;
         }
+        if source == "t3" && !path.ends_with("INDEX.md") {
+            expected = expected.replacen("---\n", "---\nsession-t3-thread: \"testhost:t\"\n", 1);
+            changes.3 += 1;
+        }
         assert_eq!(actual, expected, "unexpected promotion difference in {key}");
         if actual != old {
             changes.0 += 1;
@@ -37,7 +41,7 @@ fn full_goldens_differ_only_in_confirmed_origin_hosts_and_archived_media_links()
     }
     assert_eq!(
         changes,
-        (8, 8, 1),
-        "changed files, Host fields, media links"
+        (9, 8, 1, 1),
+        "changed files, Host fields, media links, T3 Thread links"
     );
 }

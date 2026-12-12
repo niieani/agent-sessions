@@ -1,6 +1,6 @@
 ---
 {% if session.requested_by %}session-requested-by: {{ ("[[" ~ session.requested_by.stem ~ "]]" ) | yaml }}
-{% endif %}{% if session.led_by and session.led_by.origin is defined and session.led_by.origin.kind == "t3" and session.led_by.origin.machine is defined and session.led_by.origin.t3ThreadId is defined %}session-t3-thread: {{ (session.led_by.origin.machine ~ ":" ~ session.led_by.origin.t3ThreadId) | yaml }}
+{% endif %}{% if session.t3_thread %}session-t3-thread: {{ session.t3_thread | yaml }}
 {% endif %}{% if session.subagent %}
 authorship: agent
 {% else %}

@@ -278,14 +278,45 @@ fn subagent_context(
     }))
 }
 
+/// The `<machine>:<thread-id>` T3 Thread that ran this Session.
+///
+/// A Session Lead's T3 Origin is the producer's explicit claim and wins. Every
+/// other T3-run Session (for example a Thread a person created in the T3 UI,
+/// which no agent leads) falls back to its exact Orchestrator Link, provided
+/// it names exactly one T3 Thread; several Threads stay unresolved rather than
+/// guessing.
+pub(super) fn t3_thread(
+    lead: Option<&crate::leads::SessionLead>,
+    augmentations: &[Augmentation],
+) -> Option<String> {
+    if let Some(origin) = lead
+        .and_then(|lead| lead.origin.as_ref())
+        .filter(|origin| origin.kind == "t3")
+        && let (Some(machine), Some(thread)) = (
+            origin.fields.get("machine"),
+            origin.fields.get("t3ThreadId"),
+        )
+    {
+        return Some(format!("{machine}:{thread}"));
+    }
+    let mut threads = augmentations
+        .iter()
+        .filter(|augmentation| augmentation.source == "t3")
+        .map(|augmentation| format!("{}:{}", augmentation.host, augmentation.thread_id));
+    let thread = threads.next()?;
+    threads.all(|other| other == thread).then_some(thread)
+}
+
 /// Resolve only a Session Day present in this render's collision-resolved plan.
 pub(super) fn add_lead_context(
     context: &mut Value,
     lead: Option<&crate::leads::SessionLead>,
+    augmentations: &[Augmentation],
     unit: &Unit,
     units: &[Unit],
     targets: &BTreeMap<UnitKey, PathBuf>,
 ) -> anyhow::Result<()> {
+    context["session"]["t3_thread"] = json!(t3_thread(lead, augmentations));
     context["session"]["led_by"] = match lead {
         Some(lead) => {
             let mut by = serde_json::to_value(&lead.led_by)?;

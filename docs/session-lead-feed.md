@@ -120,9 +120,11 @@ Resolved `session.requested_by` exposes `stem`, relative `path`, `workday`, null
 {% if session.requested_by %}
 session-requested-by: {{ ("[[" ~ session.requested_by.stem ~ "]]") | yaml }}
 {% endif %}
-{% if session.led_by and session.led_by.origin is defined and session.led_by.origin.kind == "t3" and session.led_by.origin.machine is defined and session.led_by.origin.t3ThreadId is defined %}
-session-t3-thread: {{ (session.led_by.origin.machine ~ ":" ~ session.led_by.origin.t3ThreadId) | yaml }}
+{% if session.t3_thread %}
+session-t3-thread: {{ session.t3_thread | yaml }}
 {% endif %}
 ```
+
+`session.t3_thread` prefers the lead's T3 Origin (`machine:t3ThreadId`) and otherwise uses the Session's exact T3 Augmentation (`<Projection winner Host>:<Thread id>`), so a Thread a person created in T3, which has no Session Lead, still links. More than one linked T3 Thread leaves it null. Templates that built `session-t3-thread` from `session.led_by.origin` only link agent-led Threads; switch them to `session.t3_thread`.
 
 Rebuild restores archive state/indexes only; it never writes Views. Run Render explicitly under any output lock held by the caller; asessions does not manage that external lock.
