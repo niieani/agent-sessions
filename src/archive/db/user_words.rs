@@ -9,48 +9,157 @@
 //! message pairs with the next provider user message that contains it.
 //! Nothing here reads the harness text itself, so a change in its wording
 //! cannot leak it into Dialog. An unpaired provider message is left as is.
+//!
+//! When a Thread ran in several provider Sessions, each Session is paired
+//! only with the Thread's messages from its own runs. A Session the Thread
+//! moved to through a context handoff opens with the Orchestrator's summary
+//! of the earlier runs: the provider user messages of the handoff run that
+//! come before the user's own message are harness text and leave Dialog,
+//! and the message carrying the user's words shows exactly those words.
 use super::*;
 
 /// Sources whose provider-side user text an Orchestrator wraps.
 const WRAPPED_SOURCES: &[&str] = &[crate::adapters::agy::SOURCE];
 
+struct Link {
+    source: String,
+    orchestrator_source: String,
+    orchestrator_native_id: String,
+    runs: Option<RunRange>,
+    handoff_run: Option<i64>,
+    thread_links: i64,
+}
+
 impl Db {
     pub(super) fn substitute_orchestrator_user_words(
         &self,
         session_id: i64,
-        messages: &mut [Message],
+        messages: &mut Vec<Message>,
     ) -> Result<()> {
         let link = self
             .conn
             .query_row(
-                "SELECT s.source, l.orchestrator_source, l.orchestrator_native_id
+                "SELECT s.source, l.orchestrator_source, l.orchestrator_native_id,
+                        l.first_run, l.last_run, l.handoff_run,
+                        (SELECT COUNT(*) FROM orchestrator_links o
+                         WHERE o.orchestrator_source = l.orchestrator_source
+                           AND o.orchestrator_native_id = l.orchestrator_native_id)
                  FROM orchestrator_links l JOIN sessions s ON s.id = l.session_id
                  WHERE l.session_id = ?1
                  ORDER BY l.orchestrator_source, l.orchestrator_native_id LIMIT 1",
                 [session_id],
                 |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
+                    let runs = match (row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?)
+                    {
+                        (Some(first), Some(last)) => Some(RunRange { first, last }),
+                        _ => None,
+                    };
+                    Ok(Link {
+                        source: row.get(0)?,
+                        orchestrator_source: row.get(1)?,
+                        orchestrator_native_id: row.get(2)?,
+                        runs,
+                        handoff_run: row.get(5)?,
+                        thread_links: row.get(6)?,
+                    })
                 },
             )
             .optional()?;
-        let Some((source, orchestrator_source, orchestrator_native_id)) = link else {
+        let Some(link) = link else {
             return Ok(());
         };
-        if !WRAPPED_SOURCES.contains(&source.as_str()) {
+        let wrapped = WRAPPED_SOURCES.contains(&link.source.as_str());
+        if !wrapped && link.handoff_run.is_none() {
             return Ok(());
         }
-        let words: Vec<String> = self
-            .orchestrator_messages(&orchestrator_source, &orchestrator_native_id)?
+        let users: Vec<OrchestratorMessage> = self
+            .orchestrator_messages(&link.orchestrator_source, &link.orchestrator_native_id)?
             .into_iter()
             .filter(|message| message.role == "user" && !message.text.trim().is_empty())
-            .map(|message| message.text)
             .collect();
-        substitute(messages, &words);
+        let own_runs = |message: &&OrchestratorMessage| {
+            link.thread_links < 2
+                || link
+                    .runs
+                    .zip(message.run_ordinal)
+                    .is_some_and(|(runs, ordinal)| runs.contains(ordinal))
+        };
+        let words: Vec<&OrchestratorMessage> = users.iter().filter(own_runs).collect();
+        if let Some(handoff) = link.handoff_run {
+            drop_handoff_preamble(messages, &words, handoff);
+        }
+        if wrapped {
+            let words: Vec<String> = words.iter().map(|message| message.text.clone()).collect();
+            substitute(messages, &words);
+        }
         Ok(())
+    }
+}
+
+/// Remove the context-handoff preamble a Session opened with at run
+/// `handoff`: every provider user Dialog Message after the last one carrying
+/// an earlier run's user words and before the one carrying the handoff
+/// run's first user message, which then shows exactly the user's words.
+/// Without a provider message carrying those words nothing changes.
+fn drop_handoff_preamble(
+    messages: &mut Vec<Message>,
+    words: &[&OrchestratorMessage],
+    handoff: i64,
+) {
+    let Some(prompt) = words
+        .iter()
+        .find(|message| message.run_ordinal == Some(handoff))
+        .map(|message| message.text.as_str())
+    else {
+        return;
+    };
+    let users: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == Role::User && m.kind == MessageKind::Dialog)
+        .map(|(index, _)| index)
+        .collect();
+    let Some(target) = users
+        .iter()
+        .copied()
+        .find(|&index| messages[index].text.contains(prompt.trim()))
+    else {
+        return;
+    };
+    let earlier: Vec<&str> = words
+        .iter()
+        .filter(|message| message.run_ordinal.is_some_and(|run| run < handoff))
+        .map(|message| message.text.trim())
+        .collect();
+    // Pair earlier runs' words in order, each with the first provider
+    // message carrying it, so a summary quoting them cannot stand in for them.
+    let before: Vec<usize> = users
+        .iter()
+        .copied()
+        .filter(|&index| index < target)
+        .collect();
+    let mut after = None;
+    let mut next = 0;
+    for text in earlier {
+        if let Some(offset) = before[next..]
+            .iter()
+            .position(|&index| messages[index].text.contains(text))
+        {
+            after = Some(before[next + offset]);
+            next += offset + 1;
+        }
+    }
+    let preamble: Vec<usize> = users
+        .into_iter()
+        .filter(|&index| index < target && after.is_none_or(|after| index > after))
+        .collect();
+    messages[target].text = prompt.to_owned();
+    for index in preamble.into_iter().rev() {
+        let removed = messages.remove(index);
+        // Actions recorded before a removed message stay counted.
+        if let Some(next) = messages.get_mut(index) {
+            next.actions_before += removed.actions_before;
+        }
     }
 }
 
@@ -131,5 +240,53 @@ mod tests {
             texts(&messages),
             ["alpha", "harness notice", "beta", "<w>alpha</w>"]
         );
+    }
+
+    fn word(text: &str, run: i64) -> OrchestratorMessage {
+        OrchestratorMessage {
+            role: "user".into(),
+            text: text.into(),
+            timestamp_ms: None,
+            run_ordinal: Some(run),
+        }
+    }
+
+    #[test]
+    fn an_inline_handoff_keeps_only_the_users_words() {
+        // One provider message carries the handoff summary and the prompt.
+        let mut messages = vec![
+            message(Role::User, "any summary wording\n\nfix the build"),
+            message(Role::Assistant, "done"),
+        ];
+        let words = [word("fix the build", 2)];
+        drop_handoff_preamble(&mut messages, &words.iter().collect::<Vec<_>>(), 2);
+        assert_eq!(texts(&messages), ["fix the build", "done"]);
+    }
+
+    #[test]
+    fn an_injected_handoff_leaves_dialog_but_a_summary_quoting_earlier_words_does_not_hide_them() {
+        let mut messages = vec![
+            message(Role::User, "first ask"),
+            message(Role::Assistant, "reply"),
+            message(Role::User, "summary: the user said first ask"),
+            message(Role::User, "second ask"),
+        ];
+        messages[3].actions_before = 2;
+        messages[2].actions_before = 1;
+        let words = [word("first ask", 1), word("second ask", 2)];
+        drop_handoff_preamble(&mut messages, &words.iter().collect::<Vec<_>>(), 2);
+        assert_eq!(texts(&messages), ["first ask", "reply", "second ask"]);
+        assert_eq!(messages[2].actions_before, 3, "Actions stay counted");
+    }
+
+    #[test]
+    fn without_the_users_words_in_the_provider_nothing_is_dropped() {
+        let mut messages = vec![
+            message(Role::User, "summary"),
+            message(Role::User, "reworded"),
+        ];
+        let words = [word("as typed", 2)];
+        drop_handoff_preamble(&mut messages, &words.iter().collect::<Vec<_>>(), 2);
+        assert_eq!(texts(&messages), ["summary", "reworded"]);
     }
 }

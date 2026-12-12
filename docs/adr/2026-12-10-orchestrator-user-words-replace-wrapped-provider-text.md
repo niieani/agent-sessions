@@ -12,5 +12,5 @@ Considered and rejected: stripping T3's tags in the agy Adapter. It would bind E
 
 - The substitution is a read-time Augmentation, derived from the database's resolved Links and Orchestrator projections. Captures, extracted Messages and `orchestrator_fidelity_reports` keep the provider's own text; Render, Digest and activity queries see the user's words.
 - A T3-run Session reads differently before and after its Thread is captured. Linking is deterministic from Archive content, so rebuild and Views converge.
-- Ambiguous Threads (one that switched providers) link to nothing, so their agy Sessions keep the wrapper text.
+- A Thread that switched provider Session links each Session for its recorded runs, and each pairs only with the Thread's user messages from those runs ([T3 ADR, amended 2026-12-12](./2026-10-08-t3-orchestration-v2-authority.md)). A Thread that stays ambiguous (overlapping or unrecorded run ranges) links to nothing, so its agy Sessions keep the wrapper text.
 - Claude Code and Codex Sessions are not substituted: T3 does not wrap their user text.

@@ -81,7 +81,7 @@ pub(super) fn template_context(
         "created_at": unit.session.created_at_ms.map(timefmt::frontmatter).unwrap_or_default(),
         "updated_at": unit.session.updated_at_ms.map(timefmt::frontmatter).unwrap_or_default(),
         "activity_days": workday_days(unit),
-        "orchestrators": augmentations,
+        "orchestrators": orchestrators_context(unit, units, targets, augmentations),
         "subagent": subagent_context(unit, units, targets),
         "inherited_context": unit.session.inherited_context.as_ref().map(|context| json!({
             "source_id": context.source_native_id,
@@ -214,6 +214,50 @@ fn wikilink_safe(value: &str) -> String {
         .replace("[[", "")
         .replace("]]", "")
         .replace(['|', '#'], "")
+}
+
+/// Orchestrator Augmentations, with the Sessions a switched Thread ran in
+/// before and after this one linked to their Views when rendered: the
+/// previous Session's last View unit and the next Session's first.
+fn orchestrators_context(
+    unit: &Unit,
+    units: &[Unit],
+    targets: &BTreeMap<UnitKey, PathBuf>,
+    augmentations: &[Augmentation],
+) -> Value {
+    let pointer = |pointer: &crate::model::SessionPointer, last: bool| {
+        let mut keys = units
+            .iter()
+            .filter(|candidate| {
+                candidate.session.source == pointer.source
+                    && candidate.session.native_id == pointer.native_id
+                    && candidate.branch.is_none()
+            })
+            .map(Unit::key)
+            .filter(|key| targets.contains_key(key));
+        let key = if last { keys.next_back() } else { keys.next() };
+        let mut value = json!({"source": pointer.source, "native_id": pointer.native_id});
+        if let Some(view) = key.and_then(|key| reference(unit, &key, units, targets)) {
+            value["view"] = view;
+        }
+        value
+    };
+    Value::Array(
+        augmentations
+            .iter()
+            .map(|augmentation| {
+                let mut value =
+                    serde_json::to_value(augmentation).expect("Augmentation serializes");
+                if let Some(previous) = &augmentation.continues_from {
+                    value["continues_from"] = pointer(previous, true);
+                }
+                if let Some(next) = &augmentation.continued_in {
+                    value["continued_in"] = pointer(next, false);
+                }
+                value
+            })
+            .collect(),
+    )
 }
 
 fn reference(

@@ -64,5 +64,13 @@ parentId: {{ session.subagent.parent_id | yaml }}
     settled: {{ "true" if item.settled else "false" }}
     turnCount: {{ item.turn_count }}
     checkpointCount: {{ item.checkpoint_count }}
-{% endfor %}{% endif %}---
+{% if item.continues_from is defined %}    continuesFrom:
+      source: {{ item.continues_from.source | yaml_native }}
+      id: {{ item.continues_from.native_id | yaml_native }}
+{% if item.continues_from.view is defined %}      path: {{ item.continues_from.view.path | yaml_native }}
+{% endif %}{% endif %}{% if item.continued_in is defined %}    continuedIn:
+      source: {{ item.continued_in.source | yaml_native }}
+      id: {{ item.continued_in.native_id | yaml_native }}
+{% if item.continued_in.view is defined %}      path: {{ item.continued_in.view.path | yaml_native }}
+{% endif %}{% endif %}{% endfor %}{% endif %}---
 {{ body -}}

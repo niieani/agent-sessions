@@ -502,3 +502,232 @@ fn default_pull_collects_cli_and_t3_run_sessions() {
     captured.sort();
     assert_eq!(captured, [CHILD, LEGACY, T3_RUN, PARENT]);
 }
+
+const SWITCHED_THREAD: &str = "a1b2c3d4-0000-4000-8000-0000000051d7";
+const CODEX_RUN: &str = "01234567-89ab-7cde-8f01-23456789abcd";
+const HANDOFF_TEXT: &str = "Synthetic handoff: a summary of the earlier runs.";
+const RUN_3_WORDS: &str = "Now add a test for the parser.";
+
+/// A Codex Store holding the Session a T3 Thread switched to: T3 opened it
+/// with a context handoff (two injected user items) before the user's words.
+fn codex_store_after_handoff(root: &Path) {
+    let dir = root.join("sessions/2026/12/09");
+    fs::create_dir_all(&dir).unwrap();
+    let line = |at: &str, value: serde_json::Value| {
+        let mut value = value;
+        value["timestamp"] = at.into();
+        value.to_string()
+    };
+    let user = |text: &str| serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}});
+    let lines = [
+        line(
+            "2026-12-09T10:02:00.000Z",
+            serde_json::json!({"type":"session_meta","payload":{"id":CODEX_RUN,"timestamp":"2026-12-09T10:02:00.000Z","cwd":"/work/example-service","originator":"t3","cli_version":"0.90.0","source":"exec","model_provider":"openai","instructions":null}}),
+        ),
+        line("2026-12-09T10:02:01.000Z", user(HANDOFF_TEXT)),
+        line(
+            "2026-12-09T10:02:01.100Z",
+            user("[Earlier turn] Which test covers the parser?"),
+        ),
+        line("2026-12-09T10:02:01.200Z", user(RUN_3_WORDS)),
+        line(
+            "2026-12-09T10:02:05.000Z",
+            serde_json::json!({"type":"event_msg","payload":{"type":"agent_message","message":"Added `parser_handles_empty_input`."}}),
+        ),
+    ];
+    fs::write(
+        dir.join(format!("rollout-2026-12-09T10-02-00-{CODEX_RUN}.jsonl")),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+}
+
+/// A T3 Thread that ran runs 1–2 on antigravity ([`T3_RUN`]) and then
+/// switched to Codex ([`CODEX_RUN`]) for run 3 through a context handoff.
+fn add_switched_t3_store(root: &Path) {
+    let t3 = rusqlite::Connection::open(root.join("userdata/statev2.sqlite")).unwrap();
+    t3.execute_batch(&fs::read_to_string(source_fixtures_dir("t3").join("v2-schema.sql")).unwrap())
+        .unwrap();
+    t3.execute_batch("INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES ('p','Example Service','/work/example-service','[]','2026-12-09T10:00:00Z','2026-12-09T10:00:00Z');").unwrap();
+    t3.execute(
+        "INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,payload_json) VALUES (?1,'p','Parser Coverage','codex','full-access','default','pt-codex','2026-12-09T10:00:00Z','2026-12-09T10:02:05Z',?2)",
+        [SWITCHED_THREAD, &serde_json::json!({"id": SWITCHED_THREAD}).to_string()],
+    )
+    .unwrap();
+    for (id, driver, native, first, last) in [
+        ("pt-agy", "antigravity", T3_RUN, 1, 2),
+        ("pt-codex", "codex", CODEX_RUN, 3, 3),
+    ] {
+        t3.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,provider,status,first_run_ordinal,last_run_ordinal,updated_at,payload_json) VALUES (?1,?2,?3,'idle',?4,?5,'2026-12-09T10:02:05Z',?6)",
+            rusqlite::params![
+                id,
+                SWITCHED_THREAD,
+                driver,
+                first,
+                last,
+                serde_json::json!({"driver":driver,"nativeThreadRef":{"driver":driver,"nativeId":native,"strength":"strong"}}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    for (ordinal, provider, thread) in [
+        (1, "antigravity", "pt-agy"),
+        (2, "antigravity", "pt-agy"),
+        (3, "codex", "pt-codex"),
+    ] {
+        t3.execute(
+            "INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_thread_id,status,requested_at,payload_json) VALUES (?1,?2,?3,?4,?5,'completed','2026-12-09T10:00:00Z','{}')",
+            rusqlite::params![format!("run-{ordinal}"), SWITCHED_THREAD, ordinal, provider, thread],
+        )
+        .unwrap();
+    }
+    t3.execute(
+        "INSERT INTO orchestration_v2_projection_context_handoffs(context_handoff_id,thread_id,target_run_id,to_provider_thread_id,strategy,status,updated_at,payload_json) VALUES ('handoff-1',?1,'run-3','pt-codex','full_thread_summary','ready','2026-12-09T10:02:00Z',?2)",
+        [
+            SWITCHED_THREAD,
+            &serde_json::json!({"summaryText": HANDOFF_TEXT, "coveredRunOrdinals": {"from": 1, "to": 2}}).to_string(),
+        ],
+    )
+    .unwrap();
+    for (id, run, at, text) in [
+        (
+            "m1",
+            "run-1",
+            "2026-12-09T10:00:00Z",
+            "Which test covers [the parser](t3-context://v1/file/parser)?",
+        ),
+        ("m2", "run-2", "2026-12-09T10:01:00Z", "Thanks, that's all."),
+        ("m3", "run-3", "2026-12-09T10:02:00Z", RUN_3_WORDS),
+    ] {
+        t3.execute(
+            "INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json) VALUES (?1,?2,?3,'user',0,?4,?4,?5)",
+            [id, SWITCHED_THREAD, run, at, &serde_json::json!({"text": text, "attachments": []}).to_string()],
+        )
+        .unwrap();
+    }
+}
+
+fn frontmatter(view: &str) -> serde_yaml_ng::Value {
+    let front = view
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .expect("frontmatter block")
+        .0;
+    serde_yaml_ng::from_str(front).expect("frontmatter is YAML")
+}
+
+#[test]
+fn a_thread_that_switched_provider_links_each_session_for_its_own_runs() {
+    let stores = tempfile::tempdir().unwrap();
+    let t3_root = stores.path().join("t3");
+    t3_root_with_agy_run(&t3_root);
+    add_switched_t3_store(&t3_root);
+    let codex = stores.path().join("codex");
+    codex_store_after_handoff(&codex);
+    let archive_dir = tempfile::tempdir().unwrap();
+    pin_utc_workday(archive_dir.path());
+    let archive = Archive::open(archive_dir.path()).unwrap();
+    let mut roots = empty_roots(stores.path());
+    roots.t3 = t3_root;
+    roots.t3_explicit = true;
+    roots.codex = codex;
+    assert_eq!(
+        pull_localhost(&archive, &roots, HOST)
+            .unwrap()
+            .sessions_failed,
+        0
+    );
+
+    let db = archive.db().unwrap();
+    let session = |native_id: &str| {
+        db.sessions_with_dialog()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.native_id == native_id)
+            .unwrap()
+    };
+    let user_texts = |native_id: &str| -> Vec<String> {
+        db.messages(session(native_id).id)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == agent_sessions::model::Role::User)
+            .map(|m| m.text)
+            .collect()
+    };
+    // Each Session is linked, and pairs only with the user words of its runs.
+    assert_eq!(
+        user_texts(T3_RUN),
+        [
+            "Which test covers [the parser](t3-context://v1/file/parser)?",
+            "Thanks, that's all."
+        ]
+    );
+    // The handoff T3 injected before run 3's words is harness text.
+    assert_eq!(user_texts(CODEX_RUN), [RUN_3_WORDS]);
+    for native_id in [T3_RUN, CODEX_RUN] {
+        let augmentations = db.augmentations_for_session(session(native_id).id).unwrap();
+        assert_eq!(augmentations.len(), 1, "{native_id} is linked");
+        assert_eq!(augmentations[0].thread_id, SWITCHED_THREAD);
+    }
+    drop(db);
+
+    render_all(&archive).unwrap();
+    let views = tree_bytes(&archive.views_dir());
+    let view = |suffix: &str| {
+        let (path, bytes) = views
+            .iter()
+            .find(|(path, _)| path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("a {suffix} view"));
+        (path.clone(), String::from_utf8(bytes.clone()).unwrap())
+    };
+    let (agy_path, agy_view) = view(".agy.md");
+    let (codex_path, codex_view) = view(".codex.md");
+    assert!(!codex_view.contains(HANDOFF_TEXT), "{codex_view}");
+    let agy = frontmatter(&agy_view);
+    let codex = frontmatter(&codex_view);
+    let agy_thread = &agy["orchestrators"][0];
+    let codex_thread = &codex["orchestrators"][0];
+    assert!(agy_thread["continuesFrom"].is_null());
+    assert_eq!(agy_thread["continuedIn"]["source"], "codex");
+    assert_eq!(agy_thread["continuedIn"]["id"], CODEX_RUN);
+    assert_eq!(codex_thread["continuesFrom"]["source"], "agy");
+    assert_eq!(codex_thread["continuesFrom"]["id"], T3_RUN);
+    assert!(codex_thread["continuedIn"].is_null());
+    // Each pointer resolves to the other View.
+    let resolve = |from: &str, href: &serde_yaml_ng::Value| {
+        let base = Path::new(from).parent().unwrap();
+        let joined = base.join(href.as_str().unwrap());
+        let mut parts = Vec::new();
+        for part in joined.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    parts.pop();
+                }
+                other => parts.push(other.as_os_str().to_owned()),
+            }
+        }
+        parts.iter().collect::<PathBuf>()
+    };
+    assert_eq!(
+        resolve(&agy_path, &agy_thread["continuedIn"]["path"]),
+        PathBuf::from(&codex_path)
+    );
+    assert_eq!(
+        resolve(&codex_path, &codex_thread["continuesFrom"]["path"]),
+        PathBuf::from(&agy_path)
+    );
+
+    // A rebuild from Captures alone converges on the same links and Views.
+    let dump = archive.db().unwrap().content_dump().unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(PathBuf::from(format!(
+            "{}{suffix}",
+            archive.db_path().display()
+        )));
+    }
+    rebuild(&archive).unwrap();
+    render_all(&archive).unwrap();
+    assert_eq!(archive.db().unwrap().content_dump().unwrap(), dump);
+    assert_eq!(tree_bytes(&archive.views_dir()), views);
+}

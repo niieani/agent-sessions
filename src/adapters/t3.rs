@@ -27,7 +27,7 @@ use super::{
 };
 use crate::model::{
     Conversation, OrchestratorActivity, OrchestratorLinkFact, OrchestratorLinkStatus,
-    OrchestratorMessage, OrchestratorProjection, OrchestratorTurn,
+    OrchestratorMessage, OrchestratorProjection, OrchestratorTurn, RunRange,
 };
 use crate::timefmt::parse_iso_ms;
 

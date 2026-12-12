@@ -24,8 +24,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::adapters::{CaptureMeta, CaptureOrdering, SessionKind, capture_ordering};
 use crate::model::{
     Augmentation, Conversation, GitSnapshot, InheritedContext, Message, MessageKind, NativeProject,
-    OrchestratorMessage, OrchestratorProjection, Role, SubagentLink, SubagentParent,
-    TranscriptFacts,
+    OrchestratorMessage, OrchestratorProjection, Role, RunRange, SessionPointer, SubagentLink,
+    SubagentParent, TranscriptFacts,
 };
 
 mod assignments;
@@ -34,7 +34,7 @@ mod origins;
 mod recovery;
 mod user_words;
 
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS session_origins (
@@ -205,12 +205,13 @@ CREATE TABLE IF NOT EXISTS orchestrator_thread_projections (
 CREATE TABLE IF NOT EXISTS orchestrator_projection_link_facts (
   source TEXT NOT NULL, native_id TEXT NOT NULL, host TEXT NOT NULL, idx INTEGER NOT NULL,
   status TEXT NOT NULL, provider_source TEXT, provider_native_id TEXT, reason TEXT,
+  first_run INTEGER, last_run INTEGER, handoff_run INTEGER,
   PRIMARY KEY (source, native_id, host, idx),
   FOREIGN KEY (source, native_id, host) REFERENCES orchestrator_thread_projections(source, native_id, host) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS orchestrator_projection_messages (
   source TEXT NOT NULL, native_id TEXT NOT NULL, host TEXT NOT NULL, idx INTEGER NOT NULL,
-  role TEXT NOT NULL, text TEXT NOT NULL, timestamp_ms INTEGER,
+  role TEXT NOT NULL, text TEXT NOT NULL, timestamp_ms INTEGER, run_ordinal INTEGER,
   PRIMARY KEY (source, native_id, host, idx),
   FOREIGN KEY (source, native_id, host) REFERENCES orchestrator_thread_projections(source, native_id, host) ON DELETE CASCADE
 );
@@ -241,12 +242,13 @@ CREATE TABLE IF NOT EXISTS orchestrator_threads (
 CREATE TABLE IF NOT EXISTS orchestrator_link_facts (
   source TEXT NOT NULL, native_id TEXT NOT NULL, idx INTEGER NOT NULL,
   status TEXT NOT NULL, provider_source TEXT, provider_native_id TEXT, reason TEXT,
+  first_run INTEGER, last_run INTEGER, handoff_run INTEGER,
   PRIMARY KEY (source, native_id, idx),
   FOREIGN KEY (source, native_id) REFERENCES orchestrator_threads(source, native_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS orchestrator_messages (
   source TEXT NOT NULL, native_id TEXT NOT NULL, idx INTEGER NOT NULL,
-  role TEXT NOT NULL, text TEXT NOT NULL, timestamp_ms INTEGER,
+  role TEXT NOT NULL, text TEXT NOT NULL, timestamp_ms INTEGER, run_ordinal INTEGER,
   PRIMARY KEY (source, native_id, idx),
   FOREIGN KEY (source, native_id) REFERENCES orchestrator_threads(source, native_id) ON DELETE CASCADE
 );
@@ -266,7 +268,8 @@ CREATE TABLE IF NOT EXISTS orchestrator_links (
   orchestrator_source TEXT NOT NULL, orchestrator_native_id TEXT NOT NULL,
   session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   provider_source TEXT NOT NULL, provider_native_id TEXT NOT NULL,
-  PRIMARY KEY (orchestrator_source, orchestrator_native_id),
+  first_run INTEGER, last_run INTEGER, handoff_run INTEGER,
+  PRIMARY KEY (orchestrator_source, orchestrator_native_id, provider_source, provider_native_id),
   FOREIGN KEY (orchestrator_source, orchestrator_native_id) REFERENCES orchestrator_threads(source, native_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS orchestrator_links_session_idx ON orchestrator_links(session_id);
@@ -596,6 +599,59 @@ fn migrate_session_projections(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Orchestrator run ranges (schema v20). New columns start empty and fill
+/// as T3 Captures are extracted again (`rebuild`, or the Thread's next
+/// change). Links are derived on every resolve, so their table is rebuilt
+/// with the per-identity key.
+fn migrate_orchestrator_run_ranges(conn: &Connection) -> Result<()> {
+    for table in [
+        "orchestrator_projection_link_facts",
+        "orchestrator_link_facts",
+    ] {
+        let columns = pragma_columns(conn, table)?;
+        for name in ["first_run", "last_run", "handoff_run"] {
+            if !columns.iter().any(|column| column == name) {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN {name} INTEGER"),
+                    [],
+                )?;
+            }
+        }
+    }
+    for table in ["orchestrator_projection_messages", "orchestrator_messages"] {
+        if !pragma_columns(conn, table)?
+            .iter()
+            .any(|c| c == "run_ordinal")
+        {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN run_ordinal INTEGER"),
+                [],
+            )?;
+        }
+    }
+    if !pragma_columns(conn, "orchestrator_links")?
+        .iter()
+        .any(|column| column == "first_run")
+    {
+        conn.execute_batch(
+            "DROP TABLE orchestrator_links;
+             CREATE TABLE orchestrator_links (
+               orchestrator_source TEXT NOT NULL, orchestrator_native_id TEXT NOT NULL,
+               session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+               provider_source TEXT NOT NULL, provider_native_id TEXT NOT NULL,
+               first_run INTEGER, last_run INTEGER, handoff_run INTEGER,
+               PRIMARY KEY (orchestrator_source, orchestrator_native_id,
+                            provider_source, provider_native_id),
+               FOREIGN KEY (orchestrator_source, orchestrator_native_id)
+                 REFERENCES orchestrator_threads(source, native_id) ON DELETE CASCADE
+             );
+             CREATE INDEX IF NOT EXISTS orchestrator_links_session_idx
+               ON orchestrator_links(session_id);",
+        )?;
+    }
+    Ok(())
+}
+
 /// An open archive database.
 pub struct Db {
     conn: Connection,
@@ -876,11 +932,14 @@ mod tests {
                 provider_source: Some("claude".into()),
                 provider_native_id: Some("provider-1".into()),
                 reason: None,
+                runs: None,
+                handoff_run: None,
             }],
             messages: vec![OrchestratorMessage {
                 role: "user".into(),
                 text: "hello".into(),
                 timestamp_ms: Some(2),
+                run_ordinal: None,
             }],
             turns: vec![OrchestratorTurn {
                 native_id: "turn-1".into(),
@@ -1340,6 +1399,7 @@ mod tests {
             role: "assistant".into(),
             text: "world".into(),
             timestamp_ms: Some(3),
+            run_ordinal: None,
         });
         db.upsert_orchestrator_projection(&projection).unwrap();
         assert_eq!(db.resolve_orchestrator_links().unwrap(), 1);
@@ -1413,6 +1473,66 @@ mod tests {
     }
 
     #[test]
+    fn a_switched_thread_links_each_identity_only_for_disjoint_recorded_runs() {
+        let candidate = |id: &str, runs: Option<(i64, i64)>| OrchestratorLinkFact {
+            status: OrchestratorLinkStatus::Candidate,
+            provider_source: Some("claude".into()),
+            provider_native_id: Some(id.into()),
+            reason: None,
+            runs: runs.map(|(first, last)| crate::model::RunRange { first, last }),
+            handoff_run: None,
+        };
+        for (second, linked) in [
+            // Disjoint ranges: each Session links for its own runs.
+            (Some((3, 5)), 2),
+            // Overlapping ranges are a real conflict.
+            (Some((2, 5)), 0),
+            // An unrecorded range cannot be placed.
+            (None, 0),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut db = Db::open(&dir.path().join("archive.db")).unwrap();
+            for id in ["provider-1", "provider-2"] {
+                db.upsert_conversation(&conversation(id)).unwrap();
+            }
+            let mut thread = orchestrator("switched", "host", 10);
+            thread.link_facts = vec![
+                candidate("provider-1", Some((1, 2))),
+                candidate("provider-2", second),
+            ];
+            db.upsert_orchestrator_projection(&thread).unwrap();
+            assert_eq!(
+                db.resolve_orchestrator_links().unwrap(),
+                linked,
+                "{second:?}"
+            );
+            if linked == 2 {
+                let id = |native: &str| -> i64 {
+                    db.conn
+                        .query_row(
+                            "SELECT id FROM sessions WHERE native_id=?1",
+                            [native],
+                            |r| r.get(0),
+                        )
+                        .unwrap()
+                };
+                let first = &db.augmentations_for_session(id("provider-1")).unwrap()[0];
+                assert_eq!(first.continues_from, None);
+                assert_eq!(
+                    first.continued_in.as_ref().map(|p| p.native_id.as_str()),
+                    Some("provider-2")
+                );
+                let second = &db.augmentations_for_session(id("provider-2")).unwrap()[0];
+                assert_eq!(
+                    second.continues_from.as_ref().map(|p| p.native_id.as_str()),
+                    Some("provider-1")
+                );
+                assert_eq!(second.continued_in, None);
+            }
+        }
+    }
+
+    #[test]
     fn ambiguous_winning_candidates_and_unsupported_facts_never_link() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(&dir.path().join("archive.db")).unwrap();
@@ -1425,6 +1545,8 @@ mod tests {
             provider_source: Some("claude".into()),
             provider_native_id: Some("provider-2".into()),
             reason: None,
+            runs: None,
+            handoff_run: None,
         });
         db.upsert_orchestrator_projection(&ambiguous).unwrap();
         let mut unsupported = orchestrator("unsupported", "host", 10);
@@ -1433,6 +1555,8 @@ mod tests {
             provider_source: None,
             provider_native_id: None,
             reason: Some("unsupported provider cursor".into()),
+            runs: None,
+            handoff_run: None,
         }];
         db.upsert_orchestrator_projection(&unsupported).unwrap();
 
@@ -1468,6 +1592,8 @@ mod tests {
             provider_source: Some("codex".into()),
             provider_native_id: Some("codex-thread".into()),
             reason: None,
+            runs: None,
+            handoff_run: None,
         }];
         db.upsert_orchestrator_projection(&projection).unwrap();
 
@@ -1796,6 +1922,7 @@ impl Db {
         migrate_message_kind(&conn)?;
         migrate_transcript_facts(&conn)?;
         migrate_session_projections(&conn)?;
+        migrate_orchestrator_run_ranges(&conn)?;
         conn.execute_batch(recovery::SCHEMA)?;
         conn.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
@@ -3340,8 +3467,9 @@ impl Db {
         for (idx, fact) in projection.link_facts.iter().enumerate() {
             tx.execute(
                 "INSERT INTO orchestrator_projection_link_facts
-                   (source,native_id,host,idx,status,provider_source,provider_native_id,reason)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                   (source,native_id,host,idx,status,provider_source,provider_native_id,reason,
+                    first_run,last_run,handoff_run)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![
                     projection.source,
                     projection.native_id,
@@ -3350,15 +3478,18 @@ impl Db {
                     fact.status.as_str(),
                     fact.provider_source,
                     fact.provider_native_id,
-                    fact.reason
+                    fact.reason,
+                    fact.runs.map(|runs| runs.first),
+                    fact.runs.map(|runs| runs.last),
+                    fact.handoff_run
                 ],
             )?;
         }
         for (idx, message) in projection.messages.iter().enumerate() {
             tx.execute(
                 "INSERT INTO orchestrator_projection_messages
-                   (source,native_id,host,idx,role,text,timestamp_ms)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                   (source,native_id,host,idx,role,text,timestamp_ms,run_ordinal)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     projection.source,
                     projection.native_id,
@@ -3366,7 +3497,8 @@ impl Db {
                     idx as i64,
                     message.role,
                     message.text,
-                    message.timestamp_ms
+                    message.timestamp_ms,
+                    message.run_ordinal
                 ],
             )?;
         }
@@ -3439,7 +3571,7 @@ impl Db {
         native_id: &str,
     ) -> Result<Vec<OrchestratorMessage>> {
         let mut stmt = self.conn.prepare(
-            "SELECT role,text,timestamp_ms FROM orchestrator_messages
+            "SELECT role,text,timestamp_ms,run_ordinal FROM orchestrator_messages
              WHERE source=?1 AND native_id=?2 ORDER BY idx",
         )?;
         Ok(stmt
@@ -3448,6 +3580,7 @@ impl Db {
                     role: row.get(0)?,
                     text: row.get(1)?,
                     timestamp_ms: row.get(2)?,
+                    run_ordinal: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?)
@@ -3456,58 +3589,104 @@ impl Db {
     /// Recompute all exact Orchestrator Links from canonical winner facts.
     /// Missing provider Sessions recover from exact Thread Dialog; ambiguous
     /// candidates do not contribute recovery or Augmentation.
+    ///
+    /// A Thread links each distinct provider identity it names. With one
+    /// identity it links that identity for the whole Thread. With several,
+    /// each must carry its recorded run range and the ranges must not
+    /// overlap; then each links for its own runs. Overlapping ranges or a
+    /// missing range leave that Thread unlinked (ambiguous). Several Threads
+    /// may still augment one Session (each links it independently).
     pub fn resolve_orchestrator_links(&mut self) -> Result<usize> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM orchestrator_links", [])?;
         recovery::materialize(&tx)?;
-        let identities = {
+        type Identity = (String, String);
+        type Claim = (Option<RunRange>, bool, Option<i64>);
+        let mut threads: BTreeMap<Identity, BTreeMap<Identity, Claim>> = BTreeMap::new();
+        {
             let mut stmt = tx.prepare(
-                "SELECT source,native_id FROM orchestrator_threads ORDER BY source,native_id",
+                "SELECT f.source,f.native_id,f.provider_source,f.provider_native_id,
+                        f.first_run,f.last_run,f.handoff_run
+                 FROM orchestrator_link_facts f
+                 JOIN orchestrator_threads t ON t.source=f.source AND t.native_id=f.native_id
+                 WHERE f.status='candidate'
+                   AND f.provider_source IS NOT NULL AND f.provider_source<>''
+                   AND f.provider_native_id IS NOT NULL AND f.provider_native_id<>''
+                 ORDER BY f.source,f.native_id,f.idx",
             )?;
-            stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-        };
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let thread = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+                let identity = (row.get::<_, String>(2)?, row.get::<_, String>(3)?);
+                let runs = match (row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?) {
+                    (Some(first), Some(last)) => Some(RunRange { first, last }),
+                    _ => None,
+                };
+                let handoff = row.get::<_, Option<i64>>(6)?;
+                // Several provider threads can serve one identity: merge them.
+                let claim = threads
+                    .entry(thread)
+                    .or_default()
+                    .entry(identity)
+                    .or_insert((runs, runs.is_none(), handoff));
+                claim.1 |= runs.is_none();
+                if let (Some(merged), Some(runs)) = (claim.0.as_mut(), runs) {
+                    merged.first = merged.first.min(runs.first);
+                    merged.last = merged.last.max(runs.last);
+                } else if claim.0.is_none() {
+                    claim.0 = runs;
+                }
+                claim.2 = match (claim.2, handoff) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
         let mut resolved = 0;
-        for (source, native_id) in identities {
-            let candidates = {
-                let mut stmt = tx.prepare(
-                    "SELECT DISTINCT provider_source,provider_native_id
-                     FROM orchestrator_link_facts
-                     WHERE source=?1 AND native_id=?2 AND status='candidate'
-                       AND provider_source IS NOT NULL AND provider_source<>''
-                       AND provider_native_id IS NOT NULL AND provider_native_id<>''
-                     ORDER BY provider_source,provider_native_id",
-                )?;
-                stmt.query_map(params![source, native_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-            };
-            if candidates.len() != 1 {
+        for ((source, native_id), identities) in &threads {
+            let ranged = identities.len() == 1
+                || identities
+                    .values()
+                    .all(|(runs, unranged, _)| runs.is_some() && !unranged);
+            if !ranged {
                 continue;
             }
-            let (provider_source, provider_native_id) = &candidates[0];
-            let session_id = tx
-                .query_row(
-                    "SELECT id FROM sessions WHERE source=?1 AND native_id=?2",
-                    params![provider_source, provider_native_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
-            if let Some(session_id) = session_id {
+            let ranges: Vec<RunRange> = identities.values().filter_map(|claim| claim.0).collect();
+            let overlapping = identities.len() > 1
+                && ranges.iter().enumerate().any(|(index, range)| {
+                    ranges[index + 1..]
+                        .iter()
+                        .any(|other| range.overlaps(other))
+                });
+            if overlapping {
+                continue;
+            }
+            for ((provider_source, provider_native_id), (runs, unranged, handoff)) in identities {
+                let session_id = tx
+                    .query_row(
+                        "SELECT id FROM sessions WHERE source=?1 AND native_id=?2",
+                        params![provider_source, provider_native_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                let Some(session_id) = session_id else {
+                    continue;
+                };
+                let runs = runs.filter(|_| !unranged);
                 tx.execute(
                     "INSERT INTO orchestrator_links
                        (orchestrator_source,orchestrator_native_id,session_id,
-                        provider_source,provider_native_id)
-                     VALUES (?1,?2,?3,?4,?5)",
+                        provider_source,provider_native_id,first_run,last_run,handoff_run)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![
                         source,
                         native_id,
                         session_id,
                         provider_source,
-                        provider_native_id
+                        provider_native_id,
+                        runs.map(|runs| runs.first),
+                        runs.map(|runs| runs.last),
+                        handoff
                     ],
                 )?;
                 resolved += 1;
@@ -3558,7 +3737,7 @@ impl Db {
                ON t.source=l.orchestrator_source AND t.native_id=l.orchestrator_native_id
              WHERE l.session_id=?1 ORDER BY t.source,t.winner_host,t.native_id",
         )?;
-        Ok(stmt
+        let mut augmentations = stmt
             .query_map([session_id], |row| {
                 Ok(Augmentation {
                     source: row.get(0)?,
@@ -3583,27 +3762,100 @@ impl Db {
                     linked_pull_request: row.get(19)?,
                     turn_count: row.get::<_, i64>(20)? as u32,
                     checkpoint_count: row.get::<_, i64>(21)? as u32,
+                    continues_from: None,
+                    continued_in: None,
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()?)
+            .collect::<Result<Vec<_>, _>>()?;
+        for augmentation in &mut augmentations {
+            let (previous, next) = self.adjacent_linked_sessions(
+                &augmentation.source,
+                &augmentation.thread_id,
+                session_id,
+            )?;
+            augmentation.continues_from = previous;
+            augmentation.continued_in = next;
+        }
+        Ok(augmentations)
+    }
+
+    /// The Sessions a Thread ran in just before and just after this one,
+    /// in the order of their recorded run ranges. A neighbour is named even
+    /// when no Host has captured it.
+    fn adjacent_linked_sessions(
+        &self,
+        source: &str,
+        thread_id: &str,
+        session_id: i64,
+    ) -> Result<(Option<SessionPointer>, Option<SessionPointer>)> {
+        let own: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT provider_source,provider_native_id FROM orchestrator_links
+                 WHERE orchestrator_source=?1 AND orchestrator_native_id=?2 AND session_id=?3
+                   AND first_run IS NOT NULL",
+                params![source, thread_id, session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some(own) = own else {
+            return Ok((None, None));
+        };
+        // Only a resolved (disjoint, fully ranged) Thread has ranged Links.
+        let mut stmt = self.conn.prepare(
+            "SELECT provider_source,provider_native_id,MIN(first_run) AS first
+             FROM orchestrator_link_facts
+             WHERE source=?1 AND native_id=?2 AND status='candidate' AND first_run IS NOT NULL
+               AND provider_source IS NOT NULL AND provider_source<>''
+               AND provider_native_id IS NOT NULL AND provider_native_id<>''
+             GROUP BY provider_source,provider_native_id
+             ORDER BY first,provider_source,provider_native_id",
+        )?;
+        let chain = stmt
+            .query_map(params![source, thread_id], |row| {
+                Ok(SessionPointer {
+                    source: row.get(0)?,
+                    native_id: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(position) = chain
+            .iter()
+            .position(|pointer| pointer.source == own.0 && pointer.native_id == own.1)
+        else {
+            return Ok((None, None));
+        };
+        let previous = position.checked_sub(1).map(|index| chain[index].clone());
+        let next = chain.get(position + 1).cloned();
+        Ok((previous, next))
     }
 
     /// Compare resolved Orchestrator and provider Dialog without mutating
     /// either side. The report is diagnostic/audit evidence only.
     pub fn orchestrator_fidelity_reports(&self) -> Result<Vec<OrchestratorFidelityReport>> {
         let mut links = self.conn.prepare(
-            "SELECT l.orchestrator_source,l.orchestrator_native_id,s.id,s.source,s.native_id
+            "SELECT l.orchestrator_source,l.orchestrator_native_id,s.id,s.source,s.native_id,
+                    CASE WHEN (SELECT COUNT(*) FROM orchestrator_links o
+                               WHERE o.orchestrator_source=l.orchestrator_source
+                                 AND o.orchestrator_native_id=l.orchestrator_native_id) > 1
+                         THEN l.first_run END,
+                    l.last_run
              FROM orchestrator_links l JOIN sessions s ON s.id=l.session_id
-             ORDER BY l.orchestrator_source,l.orchestrator_native_id",
+             ORDER BY l.orchestrator_source,l.orchestrator_native_id,s.source,s.native_id",
         )?;
         let rows = links
             .query_map([], |row| {
+                let runs = match (row.get::<_, Option<i64>>(5)?, row.get::<_, Option<i64>>(6)?) {
+                    (Some(first), Some(last)) => Some(RunRange { first, last }),
+                    _ => None,
+                };
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
+                    runs,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -3614,10 +3866,19 @@ impl Db {
             session_id,
             session_source,
             session_native_id,
+            runs,
         ) in rows
         {
-            let orchestrator =
-                self.orchestrator_messages(&orchestrator_source, &orchestrator_native_id)?;
+            // A Thread that ran in several Sessions compares each with its runs.
+            let orchestrator: Vec<OrchestratorMessage> = self
+                .orchestrator_messages(&orchestrator_source, &orchestrator_native_id)?
+                .into_iter()
+                .filter(|message| {
+                    runs.is_none_or(|runs| {
+                        message.run_ordinal.is_some_and(|run| runs.contains(run))
+                    })
+                })
+                .collect();
             let provider = self.stored_messages(session_id)?;
             let chronological = |mut stream: Vec<(Option<i64>, usize, String, String)>| {
                 stream.sort_by_key(|(timestamp, index, _, _)| {
@@ -3850,18 +4111,23 @@ impl Db {
             dump_orchestrator_children(&self.conn, out, &source, &native_id)?;
         }
         let mut links = self.conn.prepare(
-            "SELECT orchestrator_source,orchestrator_native_id,provider_source,provider_native_id
-             FROM orchestrator_links ORDER BY orchestrator_source,orchestrator_native_id",
+            "SELECT orchestrator_source,orchestrator_native_id,provider_source,provider_native_id,
+                    first_run,last_run,handoff_run
+             FROM orchestrator_links
+             ORDER BY orchestrator_source,orchestrator_native_id,provider_source,provider_native_id",
         )?;
         let mut rows = links.query([])?;
         while let Some(row) = rows.next()? {
             writeln!(
                 out,
-                "orchestrator-link {}/{} -> {}/{}",
+                "orchestrator-link {}/{} -> {}/{} runs={:?}..{:?} handoff={:?}",
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<i64>>(6)?
             )?;
         }
         Ok(())
@@ -3922,9 +4188,10 @@ fn materialize_orchestrator_winner(
         )?;
         let columns = match canonical {
             "orchestrator_link_facts" => {
-                "source,native_id,idx,status,provider_source,provider_native_id,reason"
+                "source,native_id,idx,status,provider_source,provider_native_id,reason,\
+                 first_run,last_run,handoff_run"
             }
-            "orchestrator_messages" => "source,native_id,idx,role,text,timestamp_ms",
+            "orchestrator_messages" => "source,native_id,idx,role,text,timestamp_ms,run_ordinal",
             "orchestrator_turns" => {
                 "source,native_id,idx,turn_native_id,state,checkpoint_id,payload_json"
             }
@@ -3947,12 +4214,13 @@ fn dump_orchestrator_children(
         (
             "orchestrator_link_facts",
             "orchestrator-link-fact",
-            "idx,status,provider_source,provider_native_id,reason",
+            "idx,status,provider_source,provider_native_id,\
+             printf('%s runs=%s..%s handoff=%s',reason,first_run,last_run,handoff_run)",
         ),
         (
             "orchestrator_messages",
             "orchestrator-message",
-            "idx,role,text,CAST(timestamp_ms AS TEXT),NULL",
+            "idx,role,text,CAST(timestamp_ms AS TEXT),printf('run=%s',run_ordinal)",
         ),
         (
             "orchestrator_turns",
@@ -3996,12 +4264,13 @@ fn dump_orchestrator_projection_children(
         (
             "orchestrator_projection_link_facts",
             "orchestrator-projection-link-fact",
-            "idx,status,provider_source,provider_native_id,reason",
+            "idx,status,provider_source,provider_native_id,\
+             printf('%s runs=%s..%s handoff=%s',reason,first_run,last_run,handoff_run)",
         ),
         (
             "orchestrator_projection_messages",
             "orchestrator-projection-message",
-            "idx,role,text,CAST(timestamp_ms AS TEXT),NULL",
+            "idx,role,text,CAST(timestamp_ms AS TEXT),printf('run=%s',run_ordinal)",
         ),
         (
             "orchestrator_projection_turns",
