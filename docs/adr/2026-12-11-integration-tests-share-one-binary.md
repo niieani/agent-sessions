@@ -1,0 +1,3 @@
+# Integration tests share one binary
+
+Every integration test is a module of `tests/it/main.rs`, and dev builds keep only line tables for this crate and no debuginfo for dependencies. One executable per `tests/*.rs` file linked the whole crate ~100 times with full debuginfo, and a single checkout's `target/` grew to tens of gigabytes. Tests that need process isolation would get a separate minimal binary; none do today, because tests isolate through temporary directories and explicit roots rather than environment variables or globals. A test in the `it` binary fails when a new top-level `tests/*.rs` appears.
