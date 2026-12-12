@@ -361,7 +361,12 @@ fn ingest_source(
         retention: adapter.store_retention(root)?,
         ..Default::default()
     };
-    let since = db.bookmark(host, adapter.source())?;
+    let since = crate::adapters::trusted_bookmark(
+        captures_dir,
+        host,
+        adapter.source(),
+        db.bookmark(host, adapter.source())?,
+    )?;
     let gate = EnumerateGate::load(captures_dir, host, adapter.source(), since)?;
     let config = crate::fleet::FleetConfig::load(archive.root())?.unwrap_or_default();
     let selected = selection::enumerate(

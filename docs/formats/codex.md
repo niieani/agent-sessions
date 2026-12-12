@@ -18,15 +18,25 @@ The native format is interpreted by the Rust Adapter and covered by synthetic fi
 ~/.codex/state_5.sqlite            # thread catalog; threads.id → threads.name
 ```
 
+Any `rollout-….jsonl` in either tree may instead be `rollout-….jsonl.zst` (see *Compressed rollouts* below).
+
 - **Filename pattern**: ordinary files end in the logical thread UUID. Newer Codex Desktop can roll one logical thread into another physical file named with `<thread-uuid>_<segment-uuid>` *(verified 2026-08-26)*. The embedded timestamp is **local time** (e.g. `rollout-2026-08-19T08-01-49-…` whose first record is `2026-08-19T15:01:49.111Z`, i.e. PDT = UTC−7) *(verified)*. The `YYYY/MM/DD` directory is likewise the **local** creation date.
 - **The uuid is UUIDv7** (all observed ids start `019…`/`01a0…`), so it is time-ordered and encodes the creation instant in its first 48 bits.
 - **`archived_sessions/` is part of the Store.** Files are *moved* there when the user archives a thread — the same session is absent from the dated tree *(verified: `rollout-2026-02-25…019c9610….jsonl` exists only in `archived_sessions/`)*. Enumerate both roots.
 - Adjacent but out of scope: `~/.codex/history.jsonl` (`{session_id, ts (epoch s), text}` — one line per user prompt, cross-session; useful only as a discovery cross-check) *(verified)*.
 - **Native title catalog:** `state_5.sqlite.threads.name`, joined by the rollout's logical thread id, is the user-visible `/rename` value. Read it through the shared read-only, WAL-aware SQLite boundary (`mode=ro`; `immutable=1` only as an idle-WAL retry) and persist the per-Session row presence and name in Capture metadata so `rebuild` remains Store-independent. `threads.title` is raw opening text and is never a title source. A JSONL `thread_name_updated` event is the fallback for older rollouts absent from the catalog; an existing catalog row wins even when its name is null or empty.
 
+### Compressed rollouts
+
+Codex (observed from CLI 0.177; `codex-rs/rollout/src/compression.rs` upstream) runs a background pass that compresses **cold** rollouts in place: a file unmodified for 7 days in `sessions/` or `archived_sessions/` is written as `<name>.jsonl.zst` (one zstd frame that pledges the plain size, mtime and permissions copied from the plain file), verified, and the plain file removed. When a Session resumes, Codex restores the plain `.jsonl` (same mtime) before appending and deletes the `.zst`; for a moment both exist, and Codex reads the plain one. A machine that has used Codex for a while holds mostly `.jsonl.zst` files.
+
+The compressed file holds exactly the plain bytes, so it is the same Session in another representation. Enumerate accepts both names, keys a segment by its plain name, and prefers the plain file when both are present. Capture streams the decoded bytes, so the Capture body is identical. The recorded size is the decoded size (the frame's declared content size, else counted by decoding; the frame's extent is checked by walking block headers, never by reading the file into memory). With the mtime kept, a rollout that Codex compresses after it was captured pulls as **unchanged**, and only the sidecar's native path moves. Compressing rewrites the file, so its birth time is not the Session's: a compressed file keeps the birth time its Capture already recorded, and the unchanged check skips birth times for compressed segments.
+
+A release that could not read `.jsonl.zst` never captured rollouts compressed before the Bookmark, and the day directories that hold them are older than the Bookmark, so the pruned walk never looks inside. The Codex Adapter therefore declares its current revision (7) as the oldest that proves the Bookmark (`bookmark_adapter_version`). While no Capture for the Host carries that revision, a pull runs without the Bookmark once, locally and for an SSH Host's export alike. That pass refreshes every live Session to revision 7, and later pulls prune again.
+
 ### Enumeration strategy (cheapest)
 
-1. Walk `~/.codex/sessions/**/rollout-*.jsonl` **and** `~/.codex/archived_sessions/rollout-*.jsonl`. ~1000 files: a full readdir+stat walk is trivially cheap.
+1. Walk `~/.codex/sessions/**/rollout-*.jsonl` **and** `~/.codex/archived_sessions/rollout-*.jsonl`, each also as `.jsonl.zst`. ~1000 files: a full readdir+stat walk is trivially cheap (a compressed file also reads its 18-byte frame header).
 2. Gate on **file mtime > bookmark** before opening anything.
 3. **Do not prune by date directory alone.** Resuming a session **appends to its original file in its original date directory** — a file under `2026/05/29/` verifiably grew across 2026-05-30 and 2026-05-31 *(verified, §3)*. Date-dir pruning would miss grown sessions. SPEC's "date-partitioned directory pruning" for Codex is only safe as a *stat-avoidance* micro-optimization for directories entirely older than some deep horizon, and even then it trades correctness; prefer the flat mtime gate.
 4. **mtime caveat**: large batches of historical files share mtime `2026-07-29 09:57` regardless of content dates *(verified)* — some past migration/copy bulk-touched them. mtime is a valid *change* signal going forward but not a valid *content-time* signal; derive session times from record timestamps, never from mtime.

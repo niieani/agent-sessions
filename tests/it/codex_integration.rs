@@ -1384,10 +1384,263 @@ fn adapter_revision_refreshes_unchanged_captures_on_normal_pull() {
     let lookup = archive
         .lookup_capture(MAIN_ID, Some("codex"), Some(HOST))
         .unwrap();
-    assert_eq!(lookup.capture.meta.adapter_version, 6);
+    assert_eq!(lookup.capture.meta.adapter_version, 7);
     assert_eq!(fs::read(&lookup.capture.body_path).unwrap(), body_before);
     assert_eq!(
         pull_codex(store.path(), dir.path()).conversations_extracted,
         0
     );
+}
+
+/// Codex compresses a rollout in place once it is a week cold: one zstd
+/// frame pledging the plain size, the same mtime, and the plain file removed.
+fn compress_like_codex(path: &Path) -> PathBuf {
+    let bytes = fs::read(path).unwrap();
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let compressed = path.with_file_name(format!(
+        "{}.zst",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    let mut encoder =
+        zstd::stream::write::Encoder::new(fs::File::create(&compressed).unwrap(), 3).unwrap();
+    encoder
+        .set_pledged_src_size(Some(bytes.len() as u64))
+        .unwrap();
+    encoder.write_all(&bytes).unwrap();
+    encoder.finish().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&compressed)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    compressed
+}
+
+fn plain_rollouts(store: &Path) -> Vec<PathBuf> {
+    tree_bytes(store)
+        .into_iter()
+        .map(|(path, _)| store.join(path))
+        .filter(|path| path.to_string_lossy().ends_with(".jsonl"))
+        .collect()
+}
+
+fn capture_bodies(archive_dir: &Path) -> Vec<(String, Vec<u8>)> {
+    tree_bytes(&archive_dir.join("captures").join(HOST).join("codex"))
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".jsonl.zst"))
+        .map(|(path, body)| (path, zstd::stream::decode_all(&body[..]).unwrap()))
+        .collect()
+}
+
+#[test]
+fn compressed_rollouts_are_the_same_sessions_whichever_way_codex_stores_them() {
+    let (store, archive_dir) = pulled_archive();
+    let archive = Archive::open(archive_dir.path()).unwrap();
+    render_all(&archive).unwrap();
+    let bodies = capture_bodies(archive_dir.path());
+    let views = tree_bytes(&archive.views_dir());
+
+    // Codex compresses every cold rollout: the same Sessions, unchanged.
+    let compressed: Vec<PathBuf> = plain_rollouts(store.path())
+        .iter()
+        .map(|path| compress_like_codex(path))
+        .collect();
+    assert_eq!(compressed.len(), 4);
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_failed, 0);
+    assert_eq!(stats.sessions_captured, 0, "no Capture rewritten");
+    assert_eq!(stats.sessions_revised, 0);
+    assert_eq!(capture_bodies(archive_dir.path()), bodies);
+    let sidecar: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(
+            archive_dir
+                .path()
+                .join(format!("captures/{HOST}/codex/{MAIN_ID}.meta.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        sidecar["nativePath"]
+            .as_str()
+            .unwrap()
+            .ends_with(".jsonl.zst"),
+        "Provenance follows the file"
+    );
+    render_all(&archive).unwrap();
+    assert_eq!(tree_bytes(&archive.views_dir()), views);
+    // A further pull is a no-op.
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!((stats.sessions_captured, stats.sessions_failed), (0, 0));
+
+    // A Store first seen compressed yields the same Captures.
+    let fresh = tempfile::tempdir().unwrap();
+    pin_utc_workday(fresh.path());
+    let stats = pull_codex(store.path(), fresh.path());
+    assert_eq!((stats.sessions_captured, stats.sessions_failed), (4, 0));
+    assert_eq!(capture_bodies(fresh.path()), bodies);
+
+    // Resuming restores the plain file (briefly beside the compressed one)
+    // and appends; the Session grows as usual.
+    let main = compressed
+        .iter()
+        .find(|path| path.to_string_lossy().contains(MAIN_ID))
+        .unwrap();
+    let plain = main.with_extension("");
+    let mut restored = zstd::stream::decode_all(fs::File::open(main).unwrap()).unwrap();
+    restored.extend_from_slice(
+        br#"{"timestamp":"2026-03-05T09:30:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"One more question."}]}}"#,
+    );
+    restored.push(b'\n');
+    fs::write(&plain, &restored).unwrap();
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_failed, 0);
+    assert_eq!(stats.sessions_extended, 1);
+    let grown = capture_bodies(archive_dir.path())
+        .into_iter()
+        .find(|(path, _)| path.contains(MAIN_ID))
+        .unwrap()
+        .1;
+    assert_eq!(grown, restored);
+}
+
+#[test]
+fn a_compressed_rollover_group_stays_one_unchanged_session() {
+    const SEGMENT_ID: &str = "33333333-3333-7333-8333-333333333333";
+    let store = tempfile::tempdir().unwrap();
+    let line = |at: &str, kind: &str, payload: String| {
+        format!(r#"{{"timestamp":"2026-03-07T{at}.000Z","type":"{kind}","payload":{payload}}}"#)
+    };
+    let meta = format!(r#"{{"id":"{MAIN_ID}","cwd":"/workspace/Projects/rollover"}}"#);
+    let message = |role: &str, text: &str| {
+        let kind = if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        format!(
+            r#"{{"type":"message","role":"{role}","content":[{{"type":"{kind}","text":"{text}"}}]}}"#
+        )
+    };
+    write_rollout(
+        store.path(),
+        "09-00-00",
+        MAIN_ID,
+        &[
+            line("09:00:00", "session_meta", meta.clone()),
+            line(
+                "09:00:01",
+                "response_item",
+                message("user", "Before rollover."),
+            ),
+            line(
+                "09:00:02",
+                "response_item",
+                message("assistant", "Before answer."),
+            ),
+        ],
+    );
+    write_rollout_segment(
+        store.path(),
+        "10-00-00",
+        MAIN_ID,
+        SEGMENT_ID,
+        &[
+            line("10:00:00", "session_meta", meta),
+            line(
+                "10:00:01",
+                "response_item",
+                message("user", "After rollover."),
+            ),
+            line(
+                "10:00:02",
+                "response_item",
+                message("assistant", "After answer."),
+            ),
+        ],
+    );
+    let archive_dir = tempfile::tempdir().unwrap();
+    pin_utc_workday(archive_dir.path());
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!((stats.sessions_captured, stats.sessions_failed), (1, 0));
+    let bodies = capture_bodies(archive_dir.path());
+
+    for path in plain_rollouts(store.path()) {
+        compress_like_codex(&path);
+    }
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!((stats.sessions_captured, stats.sessions_failed), (0, 0));
+    assert_eq!(capture_bodies(archive_dir.path()), bodies);
+
+    let fresh = tempfile::tempdir().unwrap();
+    let stats = pull_codex(store.path(), fresh.path());
+    assert_eq!((stats.sessions_captured, stats.sessions_failed), (1, 0));
+    assert_eq!(capture_bodies(fresh.path()), bodies);
+}
+
+/// A rollout Codex compressed before the Bookmark sits in a day directory
+/// the pruned walk skips. Archives captured by a release that could not read
+/// compressed rollouts get one walk without the Bookmark; after that pass
+/// pruning resumes.
+#[test]
+fn an_upgraded_archive_finds_rollouts_compressed_below_pruned_day_dirs() {
+    let (store, archive_dir) = pulled_archive();
+    let day = store.path().join("sessions/2026/03/05");
+    let plant = |id: &str| {
+        let path = day.join(format!("rollout-2026-03-05T06-00-00-{id}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                concat!(
+                    r#"{{"timestamp":"2026-03-05T06:00:00.000Z","type":"session_meta","payload":{{"id":"{id}","timestamp":"2026-03-05T06:00:00.000Z","cwd":"/workspace/Projects/webapp","source":"cli","thread_source":"user"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"2026-03-05T06:00:01.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Compressed while cold"}}]}}}}"#,
+                    "\n",
+                ),
+                id = id
+            ),
+        )
+        .unwrap();
+        let old = fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(old)
+            .unwrap();
+        compress_like_codex(&path);
+        fs::File::open(&day).unwrap().set_times(old).unwrap();
+    };
+    let downgrade_sidecars = || {
+        for (path, _) in tree_bytes(&archive_dir.path().join("captures")) {
+            if !path.ends_with(".meta.json") {
+                continue;
+            }
+            let path = archive_dir.path().join("captures").join(path);
+            let mut meta: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            meta["adapterVersion"] = 6.into();
+            fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        }
+    };
+
+    // As an older release left it: every Capture at revision 6.
+    let hidden = "77777777-7777-7777-8777-777777777777";
+    plant(hidden);
+    downgrade_sidecars();
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_failed, 0);
+    let archive = Archive::open(archive_dir.path()).unwrap();
+    let lookup = archive
+        .lookup_capture(hidden, Some("codex"), Some(HOST))
+        .expect("the compressed rollout is found once");
+    assert_eq!(lookup.capture.meta.adapter_version, 7);
+
+    // Current Captures prove the Bookmark again: the cheap walk is back.
+    plant("88888888-8888-7888-8888-888888888888");
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_found, 0, "pruned again");
 }

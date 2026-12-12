@@ -142,8 +142,18 @@ fn write_file_capture_once(
         .with_context(|| format!("opening native payload {}", session.path.display()))?;
     let before = input.metadata()?;
     let before_mtime = mtime_ms(&before);
-    let before_size = before.len();
-    let native_birth_time_ms = super::native_file_birth_time_ms(&input, &before)?;
+    // A compressed payload's revision is its decoded size (Codex keeps the
+    // mtime when it compresses), so plain and compressed copies agree.
+    let before_size = super::native_payload::logical_size(&session.path, &before)?;
+    let compressed = super::native_payload::is_compressed(&session.path);
+    let mut native_birth_time_ms = super::native_file_birth_time_ms(&input, &before)?;
+    // Compressing rewrites the file, giving it a later birth time; the
+    // Session existed since the birth its Capture recorded.
+    if compressed
+        && let Some(recorded) = existing.as_ref().and_then(|meta| meta.native_birth_time_ms)
+    {
+        native_birth_time_ms = Some(recorded);
+    }
 
     if let Some(existing) = &existing
         && existing.native_path == session.path.to_string_lossy()
@@ -171,12 +181,16 @@ fn write_file_capture_once(
     let output = std::fs::File::create(&tmp_body)
         .with_context(|| format!("creating capture {}", tmp_body.display()))?;
     let mut writer = std::io::BufWriter::new(output);
-    zstd::stream::copy_encode(std::io::BufReader::new(&input), &mut writer, 0)?;
+    zstd::stream::copy_encode(
+        std::io::BufReader::new(super::native_payload::decoded(&input, &session.path)?),
+        &mut writer,
+        0,
+    )?;
     writer.flush()?;
     drop(writer);
     after_stream();
     let after = input.metadata()?;
-    if after.modified()? != before.modified()? || after.len() != before_size {
+    if after.modified()? != before.modified()? || after.len() != before.len() {
         return Err(BusyCapture(session.path.display().to_string()).into());
     }
 

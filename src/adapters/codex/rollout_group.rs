@@ -2,7 +2,7 @@
 //! rollout is split across several physical files, concatenated in order
 //! into a single Capture body.
 
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -13,7 +13,27 @@ use super::super::{
     NativeLocation, SessionRef, commit_staged, kept_capture, mtime_ms, now_ms, tmp_sibling,
     write_retry_sentinel,
 };
-use super::{BODY_CAPTURE_ADAPTER_VERSION, SOURCE};
+use super::{BODY_CAPTURE_ADAPTER_VERSION, SOURCE, native_payload};
+
+/// Passes bytes through, remembering the last one written.
+struct LastByte<'a, W: Write> {
+    inner: &'a mut W,
+    last: Option<u8>,
+}
+
+impl<W: Write> Write for LastByte<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        if written > 0 {
+            self.last = Some(buf[written - 1]);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 pub(super) fn rollout_group_is_captured(
     gate: &EnumerateGate,
@@ -43,6 +63,10 @@ pub(super) fn rollout_group_is_captured(
         return Ok(false);
     }
     for (index, file) in files.iter().enumerate() {
+        // Compressing rewrites the file: its birth time is not the Session's.
+        if native_payload::is_compressed(&file.path) {
+            continue;
+        }
         let birth =
             super::super::native_birth_time_ms(&file.path, &std::fs::metadata(&file.path)?)?;
         let recorded = if captured.source_files.is_empty() {
@@ -81,10 +105,17 @@ pub(super) fn rollout_group_is_captured(
 fn same_segments(recorded: &[CapturedSourceFile], current: &[CapturedSourceFile]) -> bool {
     recorded.len() == current.len()
         && recorded.iter().zip(current).all(|(left, right)| {
-            Path::new(&left.path).file_name() == Path::new(&right.path).file_name()
+            plain_name(&left.path) == plain_name(&right.path)
                 && left.mtime_ms == right.mtime_ms
                 && left.size == right.size
         })
+}
+
+/// A segment's file name, whether Codex stores it plain or compressed.
+fn plain_name(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .map(|name| native_payload::plain_name(&name.to_string_lossy()).to_owned())
 }
 
 pub(super) fn capture_rollout_group(
@@ -112,24 +143,39 @@ fn capture_rollout_group_once(
         .filter(|_| body_path.is_file());
 
     let mut inputs = Vec::new();
-    for source in session.native_files() {
+    for (index, source) in session.native_files().enumerate() {
         let input = std::fs::File::open(&source.path)
             .with_context(|| format!("opening Codex rollout segment {}", source.path.display()))?;
         let metadata = input.metadata()?;
-        let birth_time_ms = super::super::native_file_birth_time_ms(&input, &metadata)?;
+        let mut birth_time_ms = super::super::native_file_birth_time_ms(&input, &metadata)?;
+        // A compressed segment keeps the birth its Capture recorded.
+        if native_payload::is_compressed(&source.path)
+            && let Some(recorded) = existing
+                .as_ref()
+                .and_then(|meta| meta.source_files.get(index))
+                .filter(|recorded| {
+                    plain_name(&recorded.path) == plain_name(&source.path.to_string_lossy())
+                })
+                .and_then(|recorded| recorded.birth_time_ms)
+        {
+            birth_time_ms = Some(recorded);
+        }
         inputs.push((
             input,
             CapturedSourceFile {
                 path: source.path.to_string_lossy().into_owned(),
                 mtime_ms: mtime_ms(&metadata),
-                size: metadata.len(),
+                size: native_payload::logical_size(&source.path, &metadata)?,
                 birth_time_ms,
             },
             metadata.modified()?,
+            metadata.len(),
         ));
     }
-    let source_files: Vec<CapturedSourceFile> =
-        inputs.iter().map(|(_, source, _)| source.clone()).collect();
+    let source_files: Vec<CapturedSourceFile> = inputs
+        .iter()
+        .map(|(_, source, _, _)| source.clone())
+        .collect();
     let source_mtime_ms = source_files
         .iter()
         .map(|source| source.mtime_ms)
@@ -167,24 +213,27 @@ fn capture_rollout_group_once(
         .with_context(|| format!("creating aggregate Capture {}", tmp_body.display()))?;
     let writer = BufWriter::new(output);
     let mut encoder = zstd::stream::write::Encoder::new(writer, 0)?;
-    for (index, (input, source, _)) in inputs.iter_mut().enumerate() {
-        std::io::copy(&mut BufReader::new(&*input), &mut encoder)?;
-        if index + 1 < source_files.len() && source.size > 0 {
-            input.seek(std::io::SeekFrom::End(-1))?;
-            let mut last = [0_u8; 1];
-            input.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                encoder.write_all(b"\n")?;
-            }
+    for (index, (input, source, _, _)) in inputs.iter_mut().enumerate() {
+        let path = Path::new(&source.path);
+        let mut last = LastByte {
+            inner: &mut encoder,
+            last: None,
+        };
+        std::io::copy(
+            &mut BufReader::new(native_payload::decoded(&*input, path)?),
+            &mut last,
+        )?;
+        if index + 1 < source_files.len() && last.last.is_some_and(|byte| byte != b'\n') {
+            encoder.write_all(b"\n")?;
         }
     }
     let mut writer = encoder.finish()?;
     writer.flush()?;
     drop(writer);
     super::super::file_capture::after_stream();
-    for (input, before, modified) in &inputs {
+    for (input, before, modified, length) in &inputs {
         let after = input.metadata()?;
-        if after.modified()? != *modified || after.len() != before.size {
+        if after.modified()? != *modified || after.len() != *length {
             return Err(super::super::file_capture::BusyCapture(before.path.clone()).into());
         }
     }

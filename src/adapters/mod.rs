@@ -24,6 +24,7 @@ pub mod cursor;
 mod embedded_media;
 pub(crate) mod file_capture;
 mod gate;
+mod native_payload;
 mod paths;
 pub use paths::{CapturePaths, capture_paths};
 pub mod jsonl;
@@ -36,7 +37,7 @@ pub mod vscode;
 pub use file_capture::{BusyCapture, write_file_capture};
 pub(crate) use file_capture::{NativeLocation, commit_staged, kept_capture};
 pub(crate) use gate::collect_sidecars;
-pub use gate::{CapturedFile, EnumerateGate};
+pub use gate::{CapturedFile, EnumerateGate, trusted_bookmark};
 pub use supersede::{BodySettlement, RevisionCheck, revision_check, settle_changed_body};
 pub(crate) use supersede::{CaptureOrdering, capture_ordering, revision_check_for_adapter};
 
@@ -374,6 +375,15 @@ pub trait Adapter {
 
     /// Source name: `claude`, `codex`, `pi`, `cursor`, `agy`, `vscode`.
     fn source(&self) -> &'static str;
+
+    /// The oldest adapter revision whose Captures prove a Bookmark safe to
+    /// prune by. Raise it when a release learns to see native files an
+    /// older one could not, and those files may predate the Bookmark. Until
+    /// a Capture of at least this revision exists for the Host, Enumerate
+    /// runs without a Bookmark once (see [`trusted_bookmark`]).
+    fn bookmark_adapter_version(&self) -> u32 {
+        0
+    }
 
     /// The Source's built-in display name (Views' `source_name`);
     /// `[views] source-names` overrides it.

@@ -93,7 +93,12 @@ fn pull_ssh_source(
     source: &str,
 ) -> Result<SourcePullStats> {
     let mut db = archive.db()?;
-    let since = db.bookmark(&host.name, source)?;
+    let since = crate::adapters::trusted_bookmark(
+        &archive.captures_dir(),
+        &host.name,
+        source,
+        db.bookmark(&host.name, source)?,
+    )?;
     let mut export_cmd = remote_export_command(
         host.remote_bin(),
         &host.name,
