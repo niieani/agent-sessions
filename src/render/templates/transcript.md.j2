@@ -59,9 +59,9 @@ parentId: {{ session.subagent.parent_id | yaml }}
 {% endif %}{% if item.linked_pull_request %}    linkedPullRequest: {{ item.linked_pull_request | yaml_native }}
 {% endif %}{% if item.created_at_ms is not none %}    createdAt: {{ item.created_at_ms | frontmatter_time }}
 {% endif %}{% if item.updated_at_ms is not none %}    updatedAt: {{ item.updated_at_ms | frontmatter_time }}
-{% endif %}    archived: {% if item.archived %}true{% else %}false{% endif %}
-    pinned: {% if item.pinned %}true{% else %}false{% endif %}
-    settled: {% if item.settled %}true{% else %}false{% endif %}
+{% endif %}    archived: {{ "true" if item.archived else "false" }}
+    pinned: {{ "true" if item.pinned else "false" }}
+    settled: {{ "true" if item.settled else "false" }}
     turnCount: {{ item.turn_count }}
     checkpointCount: {{ item.checkpoint_count }}
 {% endfor %}{% endif %}---

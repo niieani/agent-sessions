@@ -177,6 +177,7 @@ Most texts come from the published crate sources, including bundled native depen
 - **serde_derive 1.0.229** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-62c7a1e35f564068), [LICENSE-MIT](#text-23f18e03dc49df91)
 - **serde_json 1.0.151** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-62c7a1e35f564068), [LICENSE-MIT](#text-23f18e03dc49df91)
 - **serde_spanned 0.6.9** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-c6596eb7be8581c1), [LICENSE-MIT](#text-6efb0476a1cc0850)
+- **serde_yaml_ng 0.10.0** — `MIT`; [LICENSE](#text-4cb6f99bc6158a9f)
 - **sha1 0.11.0** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-a9040321c3712d8f), [LICENSE-MIT](#text-831e0f43ad0bf014)
 - **sha2 0.10.9** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-a9040321c3712d8f), [LICENSE-MIT](#text-b4eb00df6e2a4d22)
 - **sharded-slab 0.1.7** — `MIT`; [LICENSE](#text-eafbfa606bc005ed)
@@ -225,6 +226,7 @@ Most texts come from the published crate sources, including bundled native depen
 - **unicode-normalization-alignments 0.1.12** — `MIT/Apache-2.0`; [COPYRIGHT](#text-23860c2a7b5d96b2), [LICENSE-APACHE](#text-a60eea8175145316), [LICENSE-MIT](#text-7b63ecd5f1902af1)
 - **unicode-segmentation 1.13.3** — `MIT OR Apache-2.0`; [COPYRIGHT](#text-23860c2a7b5d96b2), [LICENSE-APACHE](#text-a60eea8175145316), [LICENSE-MIT](#text-7b63ecd5f1902af1)
 - **unicode_categories 0.1.1** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-c6596eb7be8581c1), [LICENSE-MIT](#text-98a817e7b85e5fe4)
+- **unsafe-libyaml 0.2.11** — `MIT`; [LICENSE-MIT](#text-23f18e03dc49df91)
 - **untrusted 0.9.0** — `ISC`; [LICENSE.txt](#text-7abd9b6960dcf7d4)
 - **ureq 3.4.0** — `MIT OR Apache-2.0`; [LICENSE-APACHE](#text-c71d239df91726fc), [LICENSE-MIT](#text-7e5886959f67f8c7)
 - **ureq-proto 0.6.1** — `MIT OR Apache-2.0`; [LICENSE-APACHE.txt](#text-cfc7749b96f63bd3), [LICENSE-MIT.txt](#text-5b460f37be48ac4c)
@@ -8516,6 +8518,35 @@ The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+<a id="text-4cb6f99bc6158a9f"></a>
+
+### 4cb6f99bc6158a9f
+
+```text
+                                  MIT License
+
+Copyright 2024 Antoine Catton
+Copyright 2016-2024 David Tolnay
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the “Software”), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
