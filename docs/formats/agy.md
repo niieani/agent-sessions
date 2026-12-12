@@ -17,11 +17,14 @@ Reference for the Antigravity CLI Adapter (`src/adapters/agy.rs`). Terms per [CO
       messages/<message id>.json           # inter-agent and system message queue
       messages/read.json                   # { "<message id>": true, … }
       subagents/<child id>.json            # one per subagent this conversation spawned
-    <agent artifacts>                      # plans, task lists; on some 1.1.x sessions a small .git
+    task.md, implementation_plan.md, …     # files the agent writes (not captured, §6)
+    scratch/, .user_uploaded/              # agent scratch space, user attachments (not captured)
   conversation_summaries.db                # SQLite: one row per conversation
   conversations/<id>.db                    # SQLite + protobuf working state (not captured)
   implicit/, cache/, log/, …               # not session content
 ```
+
+§6 lists everything the Capture leaves out.
 
 The Antigravity IDE and desktop app keep their data in `~/.gemini/antigravity/`; those conversations are encrypted and out of scope.
 
@@ -134,6 +137,38 @@ The body is `transcript_full.jsonl`, verbatim. The sidecar's `nativeMeta` holds 
 ```
 
 `summary` is `null` without a row; `spawnedBy` is present only for a child. A metadata file that does not parse is kept as its text. The metadata revision (`nativeMetaMtimeMs`/`nativeMetaSize`) is per Session — the newest of the row's `last_modified_time` and the files' mtimes, and the projection's JSON size — so activity in one conversation never re-enumerates the others.
+
+### Not captured
+
+The Capture holds `transcript_full.jsonl`, the summaries row and the `subagents/` and `messages/` JSON, and nothing else. Everything below can exist in a Store and is not preserved. When agy removes a conversation (§2), it is gone from the Archive too.
+
+In `brain/<id>/`:
+
+| Path | What it holds | Why it is left out |
+| --- | --- | --- |
+| top-level files (`task.md`, `implementation_plan.md`, `walkthrough.md`, other `*.md`, and their `*.metadata.json` / `*.resolved*` versions) | the agent's own working files: plans, task lists, walkthroughs | agent-written files stay out of the Capture for now; the transcript records the tool calls that wrote them. None of the fixtures studied had any. |
+| `scratch/` | a scratch directory the agent may write to | as above. Present in 1.5.28 brain folders, CLI and T3-run alike; empty in every fixture. |
+| `.user_uploaded/` | files the user attached to a prompt | as above. Same placement as `scratch/`; empty in every fixture. |
+| `.git/`, `.gitignore` | on some 1.1.x folders, a small repository versioning the folder itself; its commits hold `.system_generated/logs/` and `messages/`, and its `.gitignore` excludes `*.db`, `.system_generated/tasks/`, `.system_generated/terminals/`, `.tempmediaStorage/`, `browser/` | agy's own history of the files above, not a project repository |
+| `.system_generated/steps/<n>/output.txt` | the full output of tool step `n` | `transcript_full.jsonl` has the same output as that step's `content`. One exception: an output over about 10 KB appears there only as its first part plus a note (`The tool's output was truncated due to being too long. You can find the full output in a file at file://…/steps/<n>/output.txt`). The rest of such outputs is lost. Tool output is never Dialog, so no Message changes. |
+| `.system_generated/logs/transcript.jsonl` | the same steps with long contents replaced by `<truncated N bytes>` | a shorter copy of the Capture body |
+| `.system_generated/logs/chunks/transcript{,_full}/` | the same lines as the two transcripts, split into chunks | duplicates |
+| `.system_generated/messages/undelivered/` | queued messages not yet delivered | only `messages/*.json` files are captured; every fixture copy was empty |
+| `.system_generated/tasks/task-<n>.log` | output of a background command (1.1.x) | the transcript records the command and the results it read |
+
+In the Store root:
+
+| Path | What it holds | Why it is left out |
+| --- | --- | --- |
+| `conversations/<id>.db` (`-wal`, `-shm`) | SQLite + protobuf working state for one conversation | binary agent state; the transcript is the readable record |
+| `conversation_summaries.db` `raw_summary` and 1.1.x `trajectory_metadata_blob` | protobuf summaries | `raw_summary` is kept as base64 inside the row. The 1.1.x blob's workspace is deliberately not decoded, so a 1.1.x Session with no summaries row and no tool call naming a directory has no working directory. |
+| `conversation_summaries.db` rows of other conversations, its FTS index, `-wal` / `-shm` | the shared index | only the Session's own row is captured |
+| `implicit/*.pb`, `annotations/<id>.pbtxt`, `jetbox_summaries_proto.pb`, `jetski_state.pbtxt` | protobuf state and caches | not session content |
+| `knowledge/`, `history.jsonl`, `scratch/` | CLI-wide state outside any conversation (seen in some root listings; contents not studied) | not tied to a Session |
+| `settings.json`, `mcp/`, `installation_id`, `antigravity-oauth-token`, `presence`, `persistent_terminals`, `daemon`, `bin/`, `builtin/`, `updater/`, `last_check.timestamp` | settings, credentials, runtime and install state | not session content; the token is a credential and is never read |
+| `cache/`, `log/`, `cli.log`, `crashes/` | caches and logs | not session content |
+
+In a T3 provider instance, everything outside `antigravity-acp/` (§1) is T3's provider configuration and is not read.
 
 ## 7. Conversations run by T3 Code
 
