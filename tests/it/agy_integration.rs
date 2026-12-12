@@ -3,7 +3,7 @@
 //! linking, resume growth, and a rebuild round-trip. All against TEMP
 //! directories built from synthetic fixtures.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
