@@ -101,6 +101,15 @@ file lists.
 `model_change` and `thinking_level_change` records identify configuration
 changes. Assistant messages carry provider, model, usage, and computed cost.
 
+### Antigravity CLI
+
+`PLANNER_RESPONSE` steps carry `model` and token counts on 1.5.x; 1.1.x
+records only the `<USER_SETTINGS_CHANGE>` model name in user input. Tool-call
+arguments name edited (`edit_file`, `write_file`, `write_to_file`) and read
+(`read_file`, `view_file`) paths.
+Conversations T3 Code runs live under T3's provider roots and link to their
+T3 Thread, which supplies the user's exact words.
+
 ### Cursor
 
 `originalFileStates` and `newlyCreatedFiles` are edit bookkeeping. File
@@ -175,7 +184,9 @@ compatibility behavior exists to preserve.
   timeline, coarse execution context, and latest token report.
 - Claude supplies first assistant model, explicit effort when present, and
   first available Git fields. Pi supplies first model and thinking-level
-  changes when present.
+  changes when present. Antigravity supplies the first planner model (else
+  the first settings-change model name), edit-tool paths as `patchedFiles`
+  and read-tool paths as `referencedFiles`.
 - Cursor supplies direct modified/created file bookkeeping as `patchedFiles`
   and explicit `context.fileSelections` paths as `referencedFiles`; it does
   not relabel selections as edits.

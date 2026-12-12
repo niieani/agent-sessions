@@ -25,6 +25,7 @@ pub struct StoreRoots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub cursor: PathBuf,
+    pub agy: PathBuf,
     pub t3: PathBuf,
     pub chatgpt: PathBuf,
     /// Whether the T3 Store base was explicitly configured. A missing
@@ -39,6 +40,7 @@ impl Default for StoreRoots {
             codex: crate::adapters::codex::default_store_root(),
             pi: crate::adapters::pi::default_store_root(),
             cursor: crate::adapters::cursor::default_store_root(),
+            agy: crate::adapters::agy::default_store_root(),
             t3: crate::adapters::t3::default_store_root(),
             chatgpt: PathBuf::from(std::env::var_os("HOME").expect("HOME required"))
                 .join(".local/share/chatgpt-tools/captures"),
@@ -56,9 +58,23 @@ impl StoreRoots {
             crate::adapters::codex::SOURCE => Some(&self.codex),
             crate::adapters::pi::SOURCE => Some(&self.pi),
             crate::adapters::cursor::SOURCE => Some(&self.cursor),
+            crate::adapters::agy::SOURCE => Some(&self.agy),
             crate::adapters::t3::SOURCE => Some(&self.t3),
             "chatgpt" => Some(&self.chatgpt),
             _ => None,
+        }
+    }
+
+    /// Every root a Source enumerates on this Host: its own root, plus, for
+    /// agy, each T3 provider instance's `antigravity-acp` root.
+    pub fn enumeration_roots(&self, source: &str) -> Vec<PathBuf> {
+        match source {
+            crate::adapters::agy::SOURCE => crate::adapters::agy::store_roots(&self.agy, &self.t3),
+            source => self
+                .for_source(source)
+                .map(Path::to_path_buf)
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -251,7 +267,14 @@ fn pull_localhost_locked_with_resolver(
         let source_stats = match validate_store_root(source, root, roots.source_is_explicit(source))
             .and_then(|available| {
                 if available {
-                    ingest_source(&mut db, archive, adapter, root, host)
+                    ingest_source(
+                        &mut db,
+                        archive,
+                        adapter,
+                        root,
+                        &roots.enumeration_roots(source),
+                        host,
+                    )
                 } else {
                     Ok(SourcePullStats {
                         host: host.to_string(),
@@ -328,6 +351,7 @@ fn ingest_source(
     archive: &Archive,
     adapter: &dyn Adapter,
     root: &Path,
+    enumeration_roots: &[PathBuf],
     host: &str,
 ) -> Result<SourcePullStats> {
     let captures_dir = &archive.captures_dir();
@@ -340,8 +364,13 @@ fn ingest_source(
     let since = db.bookmark(host, adapter.source())?;
     let gate = EnumerateGate::load(captures_dir, host, adapter.source(), since)?;
     let config = crate::fleet::FleetConfig::load(archive.root())?.unwrap_or_default();
-    let selected = selection::enumerate(adapter, root, &gate, &config.pull.exclude_paths)
-        .with_context(|| format!("enumerating {} store", adapter.source()))?;
+    let selected = selection::enumerate(
+        adapter,
+        enumeration_roots,
+        &gate,
+        &config.pull.exclude_paths,
+    )
+    .with_context(|| format!("enumerating {} store", adapter.source()))?;
     stats.sessions_failed = selected.failed.len();
     for (session, error) in &selected.failed {
         tracing::warn!(
@@ -540,7 +569,15 @@ mod busy_capture_tests {
         let adapter = adapter_for("claude").unwrap();
         let mut db = archive.db().unwrap();
         let store = root.parent().unwrap();
-        let first = ingest_source(&mut db, &archive, adapter, store, "fixture").unwrap();
+        let first = ingest_source(
+            &mut db,
+            &archive,
+            adapter,
+            store,
+            &[store.to_path_buf()],
+            "fixture",
+        )
+        .unwrap();
         assert_eq!(first.sessions_new, 1);
         let bookmark = db.bookmark("fixture", "claude").unwrap();
         std::fs::OpenOptions::new()
@@ -560,7 +597,15 @@ mod busy_capture_tests {
                     .unwrap();
             }))
         });
-        let stats = ingest_source(&mut db, &archive, adapter, store, "fixture").unwrap();
+        let stats = ingest_source(
+            &mut db,
+            &archive,
+            adapter,
+            store,
+            &[store.to_path_buf()],
+            "fixture",
+        )
+        .unwrap();
         assert_eq!(stats.sessions_retry_later, 1);
         assert_eq!(stats.sessions_failed, 0);
         assert_eq!(db.bookmark("fixture", "claude").unwrap(), bookmark);
@@ -578,6 +623,7 @@ mod busy_capture_tests {
             codex: dir.path().join("missing-codex"),
             pi: dir.path().join("missing-pi"),
             cursor: dir.path().join("missing-cursor"),
+            agy: dir.path().join("missing-agy"),
             t3: dir.path().join("missing-t3"),
             chatgpt: dir.path().join("missing-chatgpt"),
             t3_explicit: false,
@@ -591,7 +637,15 @@ mod busy_capture_tests {
         let ingested = crate::bundle::ingest_bundle(bytes.as_slice(), &archive, &mut db).unwrap();
         assert_eq!(ingested.manifest.units_retry_later, 1);
         assert_eq!(ingested.manifest.units_failed, 0);
-        let recovered = ingest_source(&mut db, &archive, adapter, store, "fixture").unwrap();
+        let recovered = ingest_source(
+            &mut db,
+            &archive,
+            adapter,
+            store,
+            &[store.to_path_buf()],
+            "fixture",
+        )
+        .unwrap();
         assert_eq!(recovered.sessions_failed, 0);
         assert_eq!(recovered.sessions_retry_later, 0);
         assert_eq!(recovered.sessions_found, 1);

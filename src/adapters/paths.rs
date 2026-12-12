@@ -43,7 +43,7 @@ mod tests {
     use super::*;
     #[test]
     fn policies_preserve_every_source_layout_and_branch_capture_identity() {
-        for source in ["claude", "codex", "pi", "cursor", "t3", "chatgpt"] {
+        for source in ["claude", "codex", "pi", "cursor", "agy", "t3", "chatgpt"] {
             let uuid = "11111111-1111-4111-8111-111111111111";
             assert_eq!(
                 capture_paths(Path::new("captures"), "host", source, uuid)

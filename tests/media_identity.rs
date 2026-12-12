@@ -40,6 +40,7 @@ fn same_timestamp_image_messages_keep_distinct_bytes_and_missing_objects_are_exp
         codex: empty.clone(),
         pi: empty.clone(),
         cursor: empty.clone(),
+        agy: empty.clone(),
         t3: empty.clone(),
         chatgpt: empty,
         t3_explicit: false,

@@ -363,9 +363,12 @@ fn v2_link(payload: &Value) -> OrchestratorLinkFact {
             "missing nativeThreadRef.driver",
         );
     };
+    // T3 records no provider_session_runtime rows for antigravity; the
+    // provider thread's strong native ref is the agy conversation id.
     let source = match driver {
         "codex" => "codex",
         "claudeAgent" => "claude",
+        "antigravity" => crate::adapters::agy::SOURCE,
         _ => {
             return fail(
                 OrchestratorLinkStatus::Unsupported,

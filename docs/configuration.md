@@ -26,7 +26,7 @@ The collector deploys a binary to compatible same-platform SSH Hosts when needed
 
 An SSH Host that cannot be reached is skipped within its effective grace period; once overdue, it makes the Pull fail. Authentication and host-key errors are failures, not unreachable-host grace cases. Durations accept an integer followed by `ms`, `s`, `m`, `h` or `d`. `host-pulls.json` preserves fleet health history across index rebuilds.
 
-Per-Host Store overrides are `claude-root`, `codex-root`, `pi-root`, `cursor-root`, `t3-root` and `chatgpt-root`. `cursor-root` names the database file; `t3-root` names the base containing `userdata/statev2.sqlite`. Configured local Hosts use these fields rather than the synthesized-localhost CLI root overrides.
+Per-Host Store overrides are `claude-root`, `codex-root`, `pi-root`, `cursor-root`, `agy-root`, `t3-root` and `chatgpt-root`. `agy-root` names the Antigravity CLI base (default `~/.gemini/antigravity-cli`), containing `brain/` and `conversation_summaries.db`. The agy Source also reads every `userdata/providers/antigravity/*/antigravity-acp` root under the Host's T3 base (`t3-root`, default `~/.t3`), where T3 Code keeps the conversations it runs through `agy acp`. With no configuration, a pull therefore collects both `~/.gemini/antigravity-cli` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`; a remote agy export is passed `t3-root` too when it is set. `cursor-root` names the database file; `t3-root` names the base containing `userdata/statev2.sqlite`. Configured local Hosts use these fields rather than the synthesized-localhost CLI root overrides.
 
 ## Workdays and Views
 
@@ -60,6 +60,6 @@ A policy change rebuilds the derived index on the next Pull. Existing Captures, 
 
 ## Names, templates and integrations
 
-Name Tables map recorded Projects, Hosts and Sources to display names; they do not change native identities. `name-tables` can load generated mappings from files alongside inline configuration. See [specification](../SPEC.md) for the full rendering contract.
+Name Tables map recorded Projects, Hosts and Sources to display names; they do not change native identities. Sources already have built-in display names (`agy` is Antigravity, `t3` is T3 Code, `claude` is Claude Code, and so on); `[views.source-names]` only overrides them. `name-tables` can load generated mappings from files alongside inline configuration. See [specification](../SPEC.md) for the full rendering contract.
 
 Optional [Session Lead feeds](session-lead-feed.md) attach agent leadership and requester references without changing Message roles. [ChatGPT imports](chatgpt.md) and [Digests](digests.md) have separate setup requirements.

@@ -261,7 +261,7 @@ fn validate_match(kind: &str, block: &ViewMatchConfig) -> Result<()> {
     if let Some(source) = &block.source
         && !matches!(
             source.as_str(),
-            "claude" | "codex" | "pi" | "cursor" | "vscode" | "chatgpt"
+            "claude" | "codex" | "pi" | "cursor" | "agy" | "vscode" | "chatgpt"
         )
     {
         bail!("views.kind.{kind}: unknown agent Source {source:?}");

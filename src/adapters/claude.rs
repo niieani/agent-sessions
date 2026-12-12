@@ -34,6 +34,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct ClaudeAdapter;
 
 impl Adapter for ClaudeAdapter {
+    fn display_name(&self) -> &'static str {
+        "Claude Code"
+    }
+
     fn archive_media(&self, capture: &Capture, archive_root: &Path) -> Result<()> {
         super::embedded_media::archive(capture, archive_root)
     }
