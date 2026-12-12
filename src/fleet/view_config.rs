@@ -26,6 +26,10 @@ pub struct ViewConfig {
     pub source_names: IndexMap<String, String>,
     #[serde(default)]
     pub host_names: IndexMap<String, String>,
+    /// Host name → Machine id, used where another system names the machine
+    /// (the `<machine>` of `session.t3_thread`). Unmapped Hosts stay raw.
+    #[serde(default)]
+    pub host_machine_ids: IndexMap<String, String>,
     /// Keys are absolute recorded paths or normalized repository keys.
     #[serde(default)]
     pub project_names: IndexMap<String, String>,

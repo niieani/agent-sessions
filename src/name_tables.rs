@@ -3,7 +3,7 @@
 //!
 //! A Name Table file is a generated companion to `config.toml` (for example,
 //! emitted from a notes system) holding any of `[source-names]`,
-//! `[host-names]`, and `[project-names]`. Every key has exactly one origin:
+//! `[host-names]`, `[host-machine-ids]`, and `[project-names]`. Every key has exactly one origin:
 //! a key defined twice — inline and in a file, in two files, or as two
 //! spellings of one repository — is a configuration error, never an override.
 
@@ -27,6 +27,8 @@ struct NameTableFile {
     source_names: IndexMap<String, String>,
     #[serde(default)]
     host_names: IndexMap<String, String>,
+    #[serde(default)]
+    host_machine_ids: IndexMap<String, String>,
     #[serde(default)]
     project_names: IndexMap<String, String>,
 }
@@ -84,6 +86,7 @@ pub(crate) fn merge_files(views: &mut ViewConfig, archive_root: &Path) -> Result
     for (table, entries) in [
         ("source-names", &views.source_names),
         ("host-names", &views.host_names),
+        ("host-machine-ids", &views.host_machine_ids),
         ("project-names", &views.project_names),
     ] {
         for key in entries.keys() {
@@ -109,6 +112,11 @@ pub(crate) fn merge_files(views: &mut ViewConfig, archive_root: &Path) -> Result
                 "host-names",
                 file.host_names.into_iter().collect(),
                 &mut views.host_names,
+            ),
+            (
+                "host-machine-ids",
+                file.host_machine_ids.into_iter().collect(),
+                &mut views.host_machine_ids,
             ),
             ("project-names", project_names, &mut views.project_names),
         ] {

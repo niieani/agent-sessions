@@ -1,6 +1,6 @@
 [package]
 name = "agent-sessions"
-version = "0.4.15"
+version = "0.4.16"
 edition = "2024"
 description = "A durable, tool-independent archive of AI agent conversations"
 license = "MIT"

@@ -125,6 +125,6 @@ session-t3-thread: {{ session.t3_thread | yaml }}
 {% endif %}
 ```
 
-`session.t3_thread` prefers the lead's T3 Origin (`machine:t3ThreadId`) and otherwise uses the Session's exact T3 Augmentation (`<Projection winner Host>:<Thread id>`), so a Thread a person created in T3, which has no Session Lead, still links. More than one linked T3 Thread leaves it null. Templates that built `session-t3-thread` from `session.led_by.origin` only link agent-led Threads; switch them to `session.t3_thread`.
+`session.t3_thread` prefers the lead's T3 Origin (`machine:t3ThreadId`) and otherwise uses the Session's exact T3 Augmentation (`<Machine id>:<Thread id>`, the Projection winner Host mapped through the `host-machine-ids` Name Table, or the Host name when unmapped), so a Thread a person created in T3, which has no Session Lead, still links. More than one linked T3 Thread leaves it null. Templates that built `session-t3-thread` from `session.led_by.origin` only link agent-led Threads; switch them to `session.t3_thread`.
 
 Rebuild restores archive state/indexes only; it never writes Views. Run Render explicitly under any output lock held by the caller; asessions does not manage that external lock.
