@@ -257,38 +257,78 @@ fn diverged_dialog_over_a_bundle_is_revised_and_advances_the_bookmark() {
 }
 
 #[test]
-fn truncated_dialog_is_refused_and_counted_as_failed_on_both_paths() {
-    // Local pull.
+fn a_refused_cut_is_recorded_and_settles_as_unchanged_on_the_next_local_pull() {
     let store = archived_store();
     let archive_dir = tempfile::tempdir().unwrap();
     pull_codex(store.path(), archive_dir.path());
     let archive = Archive::open(archive_dir.path()).unwrap();
     let messages_before = message_count(&archive);
+
     rewrite_native(store.path(), &truncated());
     let stats = pull_codex(store.path(), archive_dir.path());
-    assert_eq!(stats.sessions_refused, 1);
-    assert_eq!(
-        stats.sessions_failed, 1,
-        "refusal keeps the retry window open"
-    );
+    assert_eq!(stats.sessions_refused, 1, "still reported");
+    assert_eq!(stats.sessions_failed, 0, "a refused Cut is not a failure");
     assert_eq!(capture_body(&archive), fixture("archived.jsonl"));
     assert_eq!(message_count(&archive), messages_before);
+    let refused = &sidecar(&archive)["refusedRevision"];
+    assert_eq!(refused["sourceMtimeMs"], 1_790_000_000_000_i64);
+    assert_eq!(refused["sourceSize"], truncated().len() as u64);
+    assert_eq!(
+        archive.db().unwrap().bookmark(HOST, "codex").unwrap(),
+        Some(1_790_000_000_000),
+        "the Bookmark moves past the refused revision"
+    );
 
-    // Bundle ingest.
+    let again = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(again.sessions_refused, 0);
+    assert_eq!(again.sessions_failed, 0);
+    assert_eq!(capture_body(&archive), fixture("archived.jsonl"));
+
+    // Without the Bookmark (rebuild restores it from sidecars, a full
+    // Pull ignores it), the recorded revision still settles as unchanged.
+    agent_sessions::archive::rebuild(&archive).unwrap();
+    assert_eq!(
+        archive.db().unwrap().bookmark(HOST, "codex").unwrap(),
+        Some(1_790_000_000_000),
+        "rebuild restores the Bookmark past the refused revision"
+    );
+    let db = archive.db().unwrap();
+    db.reset_bookmark(HOST, "codex").unwrap();
+    drop(db);
+    let full = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(full.sessions_unchanged, 1);
+    assert_eq!(full.sessions_refused, 0);
+    assert_eq!(full.sessions_failed, 0);
+}
+
+#[test]
+fn a_refused_cut_over_a_bundle_is_not_resent_forever() {
     let store = archived_store();
     let archive_dir = tempfile::tempdir().unwrap();
     let archive = Archive::open(archive_dir.path()).unwrap();
     ingest(&export_codex(store.path(), None), &archive);
     let since = archive.db().unwrap().bookmark(HOST, "codex").unwrap();
+
     rewrite_native(store.path(), &truncated());
     let ingested = ingest(&export_codex(store.path(), since), &archive);
     assert_eq!(ingested.stats.sessions_refused, 1);
-    assert_eq!(ingested.stats.sessions_failed, 1);
+    assert_eq!(ingested.stats.sessions_failed, 0);
     assert_eq!(capture_body(&archive), fixture("archived.jsonl"));
-    assert_eq!(
-        archive.db().unwrap().bookmark(HOST, "codex").unwrap(),
-        since
-    );
+    assert!(sidecar(&archive)["refusedRevision"].is_object());
+    let advanced = archive.db().unwrap().bookmark(HOST, "codex").unwrap();
+    assert_eq!(advanced, Some(1_790_000_000_000), "Bookmark advances");
+
+    // The stateless Host exports nothing past the new Bookmark...
+    let next = ingest(&export_codex(store.path(), advanced), &archive);
+    assert_eq!(next.stats.units_in_bundle, 0);
+    // ...and a resend of the refused revision (an older Bookmark, or a
+    // full export) settles as unchanged rather than failing again.
+    let resent = ingest(&export_codex(store.path(), since), &archive);
+    assert_eq!(resent.stats.units_in_bundle, 1);
+    assert_eq!(resent.stats.sessions_unchanged, 1);
+    assert_eq!(resent.stats.sessions_refused, 0);
+    assert_eq!(resent.stats.sessions_failed, 0);
+    assert_eq!(capture_body(&archive), fixture("archived.jsonl"));
 }
 
 #[test]

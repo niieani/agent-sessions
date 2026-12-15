@@ -102,6 +102,7 @@ mod t3_dialog_golden;
 mod t3_thread_link;
 mod t3_v2;
 mod unicode_view_paths;
+mod vendor_cuts;
 mod view_grouping;
 mod workday;
 mod writer_lock_inheritance;

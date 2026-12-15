@@ -34,7 +34,7 @@ mod origins;
 mod recovery;
 mod user_words;
 
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS session_origins (
@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   git_repository_url TEXT,
   patched_files_json TEXT NOT NULL DEFAULT '[]',
   referenced_files_json TEXT NOT NULL DEFAULT '[]',
+  history_joins_json TEXT NOT NULL DEFAULT '[]',
   inherited_context_source_id TEXT,
   inherited_context_copied_item_count INTEGER,
   has_dialog       INTEGER NOT NULL DEFAULT 0,
@@ -134,6 +135,7 @@ CREATE TABLE IF NOT EXISTS session_projections (
   git_repository_url TEXT,
   patched_files_json TEXT NOT NULL DEFAULT '[]',
   referenced_files_json TEXT NOT NULL DEFAULT '[]',
+  history_joins_json TEXT NOT NULL DEFAULT '[]',
   inherited_context_source_id TEXT,
   inherited_context_copied_item_count INTEGER,
   has_dialog       INTEGER NOT NULL,
@@ -406,6 +408,7 @@ fn migrate_transcript_facts(conn: &Connection) -> Result<()> {
             ("git_repository_url", "TEXT"),
             ("patched_files_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("referenced_files_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("history_joins_json", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
             if !columns.iter().any(|column| column == name) {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {ty}"), [])?;
@@ -892,6 +895,7 @@ mod tests {
             native_meta: None,
             native_birth_time_ms: None,
             goal_attachments: Vec::new(),
+            refused_revision: None,
         }
     }
 
@@ -1685,6 +1689,7 @@ fn session_row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
             git: (!git.is_empty()).then_some(git),
             patched_files: decode_file_list(row.get(15)?, 15)?,
             referenced_files: decode_file_list(row.get(16)?, 16)?,
+            history_joins: decode_history_joins(row.get(21)?, 21)?,
         },
         inherited_context: inherited_context_source_id.map(|source_native_id| InheritedContext {
             source_native_id,
@@ -1854,6 +1859,12 @@ fn decode_file_list(raw: String, column: usize) -> rusqlite::Result<Vec<String>>
     })
 }
 
+fn decode_history_joins(raw: String, column: usize) -> rusqlite::Result<Vec<usize>> {
+    serde_json::from_str(&raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+    })
+}
+
 impl Db {
     fn repository_facts(
         &self,
@@ -1973,6 +1984,7 @@ impl Db {
             native_meta: None,
             native_birth_time_ms: None,
             goal_attachments: Vec::new(),
+            refused_revision: None,
         };
         self.upsert_conversation_from_capture(conv, &meta)
     }
@@ -2002,6 +2014,8 @@ impl Db {
             .context("serializing patched transcript files")?;
         let referenced_files_json = serde_json::to_string(&conv.transcript_facts.referenced_files)
             .context("serializing referenced transcript files")?;
+        let history_joins_json = serde_json::to_string(&conv.transcript_facts.history_joins)
+            .context("serializing History Joins")?;
         let git = conv.transcript_facts.git.as_ref();
         tx.execute(
             "INSERT INTO sessions
@@ -2077,9 +2091,9 @@ impl Db {
                 starting_model, starting_reasoning_effort, git_branch, git_commit,
                 git_repository_url, patched_files_json, referenced_files_json,
                 inherited_context_source_id, inherited_context_copied_item_count, has_dialog,
-                captured_at_ms)
+                captured_at_ms, history_joins_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(source, native_id, host) DO UPDATE SET
                title = excluded.title, project = excluded.project,
                project_path = excluded.project_path, created_at_ms = excluded.created_at_ms,
@@ -2095,7 +2109,8 @@ impl Db {
                inherited_context_source_id = excluded.inherited_context_source_id,
                inherited_context_copied_item_count = excluded.inherited_context_copied_item_count,
                has_dialog = excluded.has_dialog,
-               captured_at_ms = excluded.captured_at_ms",
+               captured_at_ms = excluded.captured_at_ms,
+               history_joins_json = excluded.history_joins_json",
             params![
                 meta.source,
                 meta.native_id,
@@ -2122,6 +2137,7 @@ impl Db {
                     .map(|context| i64::from(context.copied_item_count)),
                 conv.has_dialog(),
                 meta.captured_at_ms,
+                history_joins_json,
             ],
         )?;
         tx.execute(
@@ -2254,6 +2270,7 @@ impl Db {
                git_repository_url = p.git_repository_url,
                patched_files_json = p.patched_files_json,
                referenced_files_json = p.referenced_files_json,
+               history_joins_json = p.history_joins_json,
                inherited_context_source_id = p.inherited_context_source_id,
                inherited_context_copied_item_count = p.inherited_context_copied_item_count,
                has_dialog = p.has_dialog, winner_host = ?4,
@@ -2458,6 +2475,7 @@ impl Db {
                    git_repository_url = p.git_repository_url,
                    patched_files_json = p.patched_files_json,
                    referenced_files_json = p.referenced_files_json,
+                   history_joins_json = p.history_joins_json,
                    has_dialog = p.has_dialog, winner_host = ?4,
                    winner_source_mtime_ms = ?5, winner_source_size = ?6,
                    winner_native_meta_mtime_ms = ?7, winner_native_meta_size = ?8,
@@ -2502,7 +2520,7 @@ impl Db {
                     starting_model, starting_reasoning_effort, git_branch, git_commit,
                     git_repository_url, patched_files_json, referenced_files_json,
                     inherited_context_source_id, inherited_context_copied_item_count, winner_host,
-                    captured_at_ms
+                    captured_at_ms, history_joins_json
              FROM sessions WHERE has_dialog = 1
              ORDER BY source, native_id",
         )?;
@@ -2992,7 +3010,7 @@ impl Db {
                     starting_model, starting_reasoning_effort, git_branch, git_commit,
                     git_repository_url, patched_files_json, referenced_files_json,
                     inherited_context_source_id, inherited_context_copied_item_count, winner_host,
-                    captured_at_ms
+                    captured_at_ms, history_joins_json
              FROM sessions WHERE id = ?1",
         )?;
         let row = stmt
@@ -3160,7 +3178,7 @@ impl Db {
                     inherited_context_source_id, inherited_context_copied_item_count,
                     winner_host, winner_source_mtime_ms, winner_source_size,
                     winner_native_meta_mtime_ms, winner_native_meta_size,
-                    winner_adapter_version, captured_at_ms
+                    winner_adapter_version, captured_at_ms, history_joins_json
              FROM sessions ORDER BY source, native_id",
         )?;
         let mut hosts = self.conn.prepare(
@@ -3175,7 +3193,7 @@ impl Db {
             let id: i64 = row.get(0)?;
             let _ = writeln!(
                 out,
-                "session {}/{} title={:?} project={:?} project_path={:?} created={:?} updated={:?} messages={} trailing_actions={} captured_at_ms={} transcript_facts=(model={:?},effort={:?},git=({:?},{:?},{:?}),patched={:?},referenced={:?}) inherited_context=({:?},{:?}) has_dialog={} winner={:?} body_rev=({:?},{:?}) meta_rev=({:?},{:?}) adapter={:?}",
+                "session {}/{} title={:?} project={:?} project_path={:?} created={:?} updated={:?} messages={} trailing_actions={} captured_at_ms={} transcript_facts=(model={:?},effort={:?},git=({:?},{:?},{:?}),patched={:?},referenced={:?},history_joins={:?}) inherited_context=({:?},{:?}) has_dialog={} winner={:?} body_rev=({:?},{:?}) meta_rev=({:?},{:?}) adapter={:?}",
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
@@ -3193,6 +3211,7 @@ impl Db {
                 row.get::<_, Option<String>>(15)?,
                 row.get::<_, String>(16)?,
                 row.get::<_, String>(17)?,
+                row.get::<_, String>(27)?,
                 row.get::<_, Option<String>>(18)?,
                 row.get::<_, Option<i64>>(19)?,
                 row.get::<_, i64>(10)?,
@@ -3259,7 +3278,7 @@ impl Db {
                     starting_model, starting_reasoning_effort, git_branch, git_commit,
                     git_repository_url, patched_files_json, referenced_files_json,
                     inherited_context_source_id, inherited_context_copied_item_count, has_dialog,
-                    captured_at_ms
+                    captured_at_ms, history_joins_json
              FROM session_projections ORDER BY source, native_id, host",
         )?;
         let mut projection_messages = self.conn.prepare(
@@ -3274,7 +3293,7 @@ impl Db {
             let host: String = r.get(2)?;
             let _ = writeln!(
                 out,
-                "projection {source}/{native_id} host={host} title={:?} project={:?} project_path={:?} created={:?} updated={:?} messages={} trailing_actions={} captured_at_ms={} transcript_facts=(model={:?},effort={:?},git=({:?},{:?},{:?}),patched={:?},referenced={:?}) inherited_context=({:?},{:?}) has_dialog={}",
+                "projection {source}/{native_id} host={host} title={:?} project={:?} project_path={:?} created={:?} updated={:?} messages={} trailing_actions={} captured_at_ms={} transcript_facts=(model={:?},effort={:?},git=({:?},{:?},{:?}),patched={:?},referenced={:?},history_joins={:?}) inherited_context=({:?},{:?}) has_dialog={}",
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
@@ -3290,6 +3309,7 @@ impl Db {
                 r.get::<_, Option<String>>(14)?,
                 r.get::<_, String>(15)?,
                 r.get::<_, String>(16)?,
+                r.get::<_, String>(21)?,
                 r.get::<_, Option<String>>(17)?,
                 r.get::<_, Option<i64>>(18)?,
                 r.get::<_, i64>(19)?,

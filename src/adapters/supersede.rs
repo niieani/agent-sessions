@@ -39,7 +39,8 @@ pub(crate) fn capture_ordering(source: &str) -> CaptureOrdering {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevisionCheck {
     /// Same revision + discriminator (file: mtime + size) as the sidecar
-    /// records: provably the same payload; reuse the existing Capture.
+    /// records, either for its body or for the incoming revision it last
+    /// refused: reuse the existing Capture.
     Unchanged,
     /// A logical SQLite revision older than the Capture's: refuse.
     Stale,
@@ -56,6 +57,14 @@ pub fn revision_check(
     if existing.source_mtime_ms == incoming_revision
         && existing.source_size == incoming_discriminator
     {
+        RevisionCheck::Unchanged
+    } else if existing
+        .refused_revision
+        .as_ref()
+        .is_some_and(|refused| refused.matches(incoming_revision, incoming_discriminator))
+    {
+        // Exactly the revision this Capture already refused: it was seen
+        // and kept out, so nothing about the Session changed.
         RevisionCheck::Unchanged
     } else if capture_ordering(&existing.source) == CaptureOrdering::LogicalRevisionFirst
         && incoming_revision < existing.source_mtime_ms

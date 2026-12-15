@@ -95,6 +95,7 @@ pub(super) fn preserve(
         needs_retry: true,
         native_meta: Some(serde_json::json!({"accountId":account_id})),
         goal_attachments: vec![],
+        refused_revision: None,
     };
     Ok(super::capture::merge(&archive.captures_dir(), metadata, vec![evidence])?.written)
 }

@@ -27,6 +27,8 @@ mod gate;
 mod native_payload;
 mod paths;
 pub use paths::{CapturePaths, capture_paths};
+pub mod revisions;
+pub use revisions::RevisionDialog;
 pub mod jsonl;
 pub mod pi;
 pub(crate) mod sqlite;
@@ -35,7 +37,7 @@ pub mod t3;
 pub mod vscode;
 
 pub use file_capture::{BusyCapture, write_file_capture};
-pub(crate) use file_capture::{NativeLocation, commit_staged, kept_capture};
+pub(crate) use file_capture::{NativeLocation, commit_staged, kept_capture, record_refusal};
 pub(crate) use gate::collect_sidecars;
 pub use gate::{CapturedFile, EnumerateGate, trusted_bookmark};
 pub use supersede::{BodySettlement, RevisionCheck, revision_check, settle_changed_body};
@@ -203,6 +205,49 @@ pub struct CaptureMeta {
     /// rebuild never depend on the live attachments tree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goal_attachments: Vec<CapturedGoalAttachment>,
+    /// The latest incoming native revision that lost Dialog this Capture
+    /// holds and was kept out (a refused Cut). Seeing exactly this revision
+    /// again settles as unchanged, so the Bookmark can move past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_revision: Option<RefusedRevision>,
+}
+
+/// An incoming native revision a Capture refused: where it was and the
+/// revision/discriminator it had. Its body is never kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedRevision {
+    pub native_path: String,
+    pub source_mtime_ms: i64,
+    pub source_size: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_files: Vec<CapturedSourceFile>,
+    pub refused_at_ms: i64,
+}
+
+impl RefusedRevision {
+    /// The incoming revision `incoming` describes, refused now.
+    pub fn of(incoming: &CaptureMeta) -> Self {
+        Self {
+            native_path: incoming.native_path.clone(),
+            source_mtime_ms: incoming.source_mtime_ms,
+            source_size: incoming.source_size,
+            source_files: incoming
+                .source_files
+                .iter()
+                .map(|file| CapturedSourceFile {
+                    birth_time_ms: None,
+                    ..file.clone()
+                })
+                .collect(),
+            refused_at_ms: now_ms(),
+        }
+    }
+
+    /// Same revision and discriminator (file Sources: mtime and decoded size).
+    pub fn matches(&self, revision: i64, discriminator: u64) -> bool {
+        self.source_mtime_ms == revision && self.source_size == discriminator
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,9 +279,16 @@ pub enum GoalAttachmentStatus {
 }
 
 impl CaptureMeta {
+    /// The native revision this sidecar proves ingested, including a refused
+    /// incoming revision: it was seen and settled, so the Bookmark may pass it.
     pub fn bookmark_mtime_ms(&self) -> i64 {
         self.source_mtime_ms
             .max(self.native_meta_mtime_ms.unwrap_or(i64::MIN))
+            .max(
+                self.refused_revision
+                    .as_ref()
+                    .map_or(i64::MIN, |refused| refused.source_mtime_ms),
+            )
     }
 }
 
@@ -262,9 +314,13 @@ pub enum CaptureOutcome {
     /// Superseded by a body whose Dialog diverged; the prior body is kept as
     /// a retained Prior Revision.
     Revised,
-    /// The incoming body lost Dialog; the Capture was kept. Counts as a
-    /// failed Session so the Source's Bookmark holds.
+    /// The incoming body lost Dialog (a Cut); the Capture was kept and the
+    /// refused revision recorded in its sidecar. Reported, never a failure.
     Refused,
+    /// A logical SQLite revision older than the Capture's arrived in a
+    /// Bundle; the Capture was kept. Counts as a failed Session so a
+    /// stateless Host resends it.
+    Stale,
     Unchanged,
 }
 
@@ -455,6 +511,31 @@ pub trait Adapter {
         _direct_parent: Option<&Capture>,
     ) -> Result<Option<Conversation>> {
         self.extract(capture)
+    }
+
+    /// The identity of the native file at `native_path`: two Capture
+    /// bodies are states of one file exactly when a key matches. The
+    /// default ignores the `.zst` a vendor adds when it compresses a file.
+    fn native_file_key(&self, native_path: &str) -> String {
+        native_path
+            .strip_suffix(".zst")
+            .unwrap_or(native_path)
+            .to_string()
+    }
+
+    /// The Conversation a retained Prior Revision of this Session holds,
+    /// extracted like the current Capture, plus the Messages the body
+    /// withdrew itself (a native rollback). Extract joins these with the
+    /// current Capture ([`revisions::join_prior_revisions`]); Sources that
+    /// record no withdrawal keep the default.
+    fn revision_dialog(
+        &self,
+        capture: &Capture,
+        direct_parent: Option<&Capture>,
+    ) -> Result<Option<RevisionDialog>> {
+        Ok(self
+            .extract_with_parent(capture, direct_parent)?
+            .map(RevisionDialog::plain))
     }
 
     /// Project one captured native archival unit through its Source-owned

@@ -513,10 +513,14 @@ pub(crate) fn ingest_bundle_unreconciled<R: Read>(
             CaptureOutcome::Extended => stats.sessions_extended += 1,
             CaptureOutcome::Revised => stats.sessions_revised += 1,
             CaptureOutcome::Unchanged => stats.sessions_unchanged += 1,
+            // A refused Cut is recorded in the retained sidecar, so a resend
+            // of exactly this revision settles as unchanged: report it, and
+            // let the Bookmark advance past it.
+            CaptureOutcome::Refused => stats.sessions_refused += 1,
             // A stateless remote would skip this Session forever if its
-            // newer Bookmark advanced. Treat the refused incoming state as
+            // newer Bookmark advanced. Treat a stale logical revision as
             // failed so the Source remains in the retry window.
-            CaptureOutcome::Refused => {
+            CaptureOutcome::Stale => {
                 stats.sessions_refused += 1;
                 stats.sessions_failed += 1;
             }
@@ -554,7 +558,7 @@ pub(crate) fn ingest_bundle_unreconciled<R: Read>(
                 &capture,
                 &config.pull.exclude_paths,
             )? {
-                if outcome != CaptureOutcome::Refused {
+                if outcome != CaptureOutcome::Stale {
                     stats.sessions_failed += 1;
                 }
                 continue;
@@ -635,9 +639,9 @@ pub(crate) fn ingest_bundle_unreconciled<R: Read>(
                     CaptureOutcome::Extended => stats.sessions_extended -= 1,
                     CaptureOutcome::Revised => stats.sessions_revised -= 1,
                     CaptureOutcome::Unchanged => stats.sessions_unchanged -= 1,
-                    CaptureOutcome::Refused => {}
+                    CaptureOutcome::Refused | CaptureOutcome::Stale => {}
                 }
-                if outcome != CaptureOutcome::Refused {
+                if outcome != CaptureOutcome::Stale {
                     stats.sessions_failed += 1;
                 }
                 tracing::warn!(capture = %capture.body_path.display(), error = format!("{error:#}"), "settled native archival unit extraction failed; continuing");

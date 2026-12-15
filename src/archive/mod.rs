@@ -465,6 +465,16 @@ pub(crate) fn extract_capture(
     let parent = resolve_direct_parent_capture(adapter, capture, captures_dir)?;
     let mut extracted = adapter.extract_unit(capture, parent.as_ref(), context)?;
     if let Some(ExtractedCapture::Conversations(conversations)) = &mut extracted {
+        // A vendor Cut never removes Dialog the Archive holds: join the
+        // Session's retained Prior Revisions (never a merged body on disk).
+        if let [conversation] = conversations.as_mut_slice() {
+            crate::adapters::revisions::join_prior_revisions(
+                adapter,
+                capture,
+                parent.as_ref(),
+                conversation,
+            )?;
+        }
         for conversation in conversations {
             context.enrich(conversation);
         }
