@@ -45,8 +45,20 @@ An explicit `[pull] exclude-paths` working-path glob that prevents a native arch
 A same-Host native file sharing Source and native Session id with another file. Pull/Export elect the lexicographically smallest eligible absolute path before Bookmark filtering; Native Copy location is not Session identity.
 
 **Prior Revision**:
-A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. It is preserved evidence only: never Enumerated, Extracted, or rebuilt.
+A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. Never Enumerated as a Capture; Extract joins it with the current Capture so the Transcript keeps Dialog a Cut removed.
 _Avoid_: backup, old capture, history
+
+**Cut**:
+A vendor change to a native file that removes Dialog the Archive already holds — a shortened end, a bounded rewrite, or dropped turns. Turns the Session itself rolled back are withdrawn, not cut.
+_Avoid_: truncation (for the general case), data loss
+
+**Refused Revision**:
+A native revision whose body lost Dialog from the end of its Capture. The Capture stands, and its sidecar records the revision so later Pulls treat it as unchanged. Reported, never a failure.
+_Avoid_: failed capture, rejected file
+
+**History Join**:
+The navigation marker before the first Message an agent wrote after resuming a cut Session without its earlier Dialog. Not a Message; never Digest input.
+_Avoid_: resume marker, gap
 
 **Extract**:
 Producing a Conversation or Orchestrator facts from a Capture. Re-runnable at any time — a smarter Adapter can re-extract old Captures without re-reading the Store.

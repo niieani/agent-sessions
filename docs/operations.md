@@ -48,6 +48,8 @@ views/               generated Transcripts and indexes
 
 Per-Host/Source reports distinguish new, extended, revised, unchanged, refused, retry-later and failed units. Successful changed and no-op runs exit zero; collection, parse, read and Archive failures exit nonzero.
 
+A `refused` unit is a native file the vendor shortened: its Capture keeps the longer Dialog and records the refused revision, so the next run treats that file as unchanged. Refusals are reported, not failures. When a vendor rewrites a file so that its Dialog diverges, the old body is kept as a Prior Revision (`revised`) and the Transcript joins both. After upgrading from a release that did not join Prior Revisions, run `rebuild` to restore Dialog in Sessions revised earlier.
+
 Concurrent native writes cause bounded Capture retries. A still-busy Session reports `retry-later`, preserves its previous Capture and Source Bookmark, and remains eligible next time. Busy Sessions and bounded Git lookup deferrals alone are nonfatal. Repository-resolution deferrals have a separate report row. Each retry-later event remains observable; there is no automatic age-based escalation.
 
 Unreachable SSH Hosts use the [configured grace period](configuration.md#local-and-ssh-hosts). Authentication and host-key failures remain errors. Store Retention warnings cover finite windows of 30 days or less; they do not change the native tool's settings.
