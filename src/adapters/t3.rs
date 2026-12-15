@@ -383,6 +383,7 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
         ),
         native_birth_time_ms: None,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
     let capture = commit_staged(existing.as_ref(), &tmp_body, &body_path, &meta_path, meta)?
         .context("T3 logical Capture was unexpectedly refused")?;

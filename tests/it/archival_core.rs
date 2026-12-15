@@ -490,7 +490,10 @@ fn shrunken_native_file_never_supersedes_the_richer_capture() {
     assert_eq!(stats.sessions_found, 1, "shrunk session is re-checked");
     assert_eq!(stats.sessions_captured, 0, "supersede refused");
     assert_eq!(stats.sessions_refused, 1, "lost Dialog is refused");
-    assert_eq!(stats.sessions_failed, 1, "refusal holds the Bookmark");
+    assert_eq!(
+        stats.sessions_failed, 0,
+        "a recorded refusal is not a failure"
+    );
 
     // The Capture body is still the richer, pre-shrink payload, verbatim.
     let capture_dir = archive.captures_dir().join(HOST).join("claude");

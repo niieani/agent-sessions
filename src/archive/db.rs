@@ -892,6 +892,7 @@ mod tests {
             native_meta: None,
             native_birth_time_ms: None,
             goal_attachments: Vec::new(),
+            refused_revision: None,
         }
     }
 
@@ -1973,6 +1974,7 @@ impl Db {
             native_meta: None,
             native_birth_time_ms: None,
             goal_attachments: Vec::new(),
+            refused_revision: None,
         };
         self.upsert_conversation_from_capture(conv, &meta)
     }
