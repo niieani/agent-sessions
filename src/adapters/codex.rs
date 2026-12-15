@@ -3,7 +3,9 @@
 //! Format reference: `docs/formats/codex.md`. The Store spans two trees under
 //! the root: `sessions/YYYY/MM/DD/rollout-*.jsonl` (date-partitioned, LOCAL
 //! creation date) and `archived_sessions/rollout-*.jsonl` (flat; files are
-//! *moved* there when the user archives a thread). Single files reach ~76 MB
+//! *moved* there when the user archives a thread). Codex compresses idle
+//! rollouts in place to `rollout-*.jsonl.zst`; either representation is the
+//! same Session and is read decoded (`native_payload`). Single files reach ~76 MB
 //! and single LINES reach ~20 MB (image blocks inside tool outputs), so
 //! extraction parses each line into typed structs over a borrowed raw
 //! payload — fields we do not extract (base64 images, tool outputs,
@@ -36,6 +38,7 @@ use composer::ComposedPart;
 use rollout_group::{capture_rollout_group, rollout_group_is_captured};
 
 use super::jsonl::open_capture;
+use super::native_payload;
 use super::sqlite::{open_read_only, table_columns};
 use super::{
     Adapter, Capture, CaptureMeta, CaptureOutcome, CapturedGoalAttachment, CapturedSourceFile,
@@ -49,7 +52,9 @@ use crate::model::{
 use crate::timefmt::parse_iso_ms;
 
 pub const SOURCE: &str = "codex";
-const ADAPTER_VERSION: u32 = 6;
+/// 7: compressed (`.jsonl.zst`) rollouts. Archives captured by an older
+/// revision never saw the rollouts Codex compressed before the Bookmark.
+const ADAPTER_VERSION: u32 = 7;
 const BODY_CAPTURE_ADAPTER_VERSION: u32 = 1;
 const MAX_GOAL_OBJECTIVE_BYTES: u64 = 1024 * 1024;
 
@@ -65,6 +70,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct CodexAdapter;
 
 impl Adapter for CodexAdapter {
+    fn display_name(&self) -> &'static str {
+        "Codex"
+    }
+
     fn archive_media(&self, capture: &Capture, archive_root: &Path) -> Result<()> {
         super::embedded_media::archive(capture, archive_root)
     }
@@ -99,6 +108,10 @@ impl Adapter for CodexAdapter {
     /// (cheap: one stat per captured Session) and enumerated on any
     /// mtime/size change. New files land in today's (unpruned) directory;
     /// restored files bump their directory's mtime by being created in it.
+    fn bookmark_adapter_version(&self) -> u32 {
+        ADAPTER_VERSION
+    }
+
     fn enumerate(&self, store_root: &Path, gate: &EnumerateGate) -> Result<Vec<SessionRef>> {
         let store_root = &std::fs::canonicalize(store_root).unwrap_or_else(|_| store_root.into());
         let catalog = read_thread_catalog(store_root)?;
@@ -129,12 +142,17 @@ impl Adapter for CodexAdapter {
                 for file in files {
                     let path = PathBuf::from(&file.path);
                     let path = std::fs::canonicalize(&path).unwrap_or(path);
-                    let Ok(meta) = std::fs::metadata(&path) else {
+                    // Codex may have compressed (or restored) it since.
+                    let Some((path, meta)) = std::iter::once(path.clone())
+                        .chain(native_payload::sibling(&path))
+                        .find_map(|path| std::fs::metadata(&path).ok().map(|meta| (path, meta)))
+                    else {
                         continue;
                     };
                     let parsed = path
                         .file_name()
                         .and_then(|name| name.to_str())
+                        .map(native_payload::plain_name)
                         .and_then(rollout_identity_from_filename);
                     rollouts.push(RolloutRef {
                         native_id: parsed
@@ -143,9 +161,9 @@ impl Adapter for CodexAdapter {
                             .unwrap_or_else(|| native_id.to_string()),
                         is_rollover: parsed.is_some_and(|(_, rollover)| rollover),
                         file: NativeFileRef {
+                            size: native_payload::logical_size(&path, &meta)?,
                             path,
                             mtime_ms: mtime_ms(&meta),
-                            size: meta.len(),
                         },
                     });
                 }
@@ -174,17 +192,27 @@ impl Adapter for CodexAdapter {
 
         let mut groups: BTreeMap<String, BTreeMap<String, NativeFileRef>> = BTreeMap::new();
         for rollout in rollouts {
-            let filename = rollout
-                .file
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            // One segment, whichever representation it is in.
+            let filename = native_payload::plain_name(
+                &rollout
+                    .file
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            )
+            .to_owned();
             let group = groups.entry(rollout.native_id).or_default();
             if let Some(existing) = group.get(&filename)
                 && existing.path != rollout.file.path
             {
+                if existing.path.parent() == rollout.file.path.parent() {
+                    // Plain and compressed siblings: keep the plain one.
+                    if native_payload::is_compressed(&existing.path) {
+                        group.insert(filename, rollout.file);
+                    }
+                    continue;
+                }
                 anyhow::bail!(
                     "duplicate Codex rollout filename at {} and {}",
                     existing.path.display(),
@@ -196,10 +224,13 @@ impl Adapter for CodexAdapter {
         let mut refs = Vec::new();
         for (native_id, files) in groups {
             let mut files: Vec<NativeFileRef> = files.into_values().collect();
+            let plain = |path: &Path| {
+                path.file_name()
+                    .map(|name| native_payload::plain_name(&name.to_string_lossy()).to_owned())
+            };
             files.sort_by(|left, right| {
-                left.path
-                    .file_name()
-                    .cmp(&right.path.file_name())
+                plain(&left.path)
+                    .cmp(&plain(&right.path))
                     .then_with(|| left.path.cmp(&right.path))
             });
             let mtime = files.iter().map(|file| file.mtime_ms).max().unwrap_or(0);
@@ -300,7 +331,7 @@ impl Adapter for CodexAdapter {
     fn session_working_path(&self, session: &SessionRef) -> Result<Option<String>> {
         let file = std::fs::File::open(&session.path)?;
         recorded_cwd(&mut super::jsonl::JsonlReader::new(
-            std::io::BufReader::new(file),
+            std::io::BufReader::new(native_payload::decoded(&file, &session.path)?),
             session.path.display().to_string(),
         ))
     }
@@ -1532,22 +1563,30 @@ fn walk_rollouts(
         } else if ft.is_file() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+            // Codex compresses idle rollouts in place (`….jsonl.zst`).
+            let plain = native_payload::plain_name(&name);
+            if !plain.starts_with("rollout-") || !plain.ends_with(".jsonl") {
+                continue;
+            }
+            // While Codex materializes a resumed rollout both briefly exist;
+            // like Codex, read the plain one.
+            if plain != name && path.with_file_name(plain).exists() {
                 continue;
             }
             let (native_id, is_rollover) =
-                rollout_identity_from_filename(&name).unwrap_or_else(|| {
+                rollout_identity_from_filename(plain).unwrap_or_else(|| {
                     tracing::warn!(file = %path.display(), "unrecognized rollout filename shape");
-                    (name.trim_end_matches(".jsonl").to_string(), false)
+                    (plain.trim_end_matches(".jsonl").to_string(), false)
                 });
             let meta = entry.metadata()?;
+            let size = native_payload::logical_size(&path, &meta)?;
             refs.push(RolloutRef {
                 native_id,
                 is_rollover,
                 file: NativeFileRef {
                     path,
                     mtime_ms: mtime_ms(&meta),
-                    size: meta.len(),
+                    size,
                 },
             });
         }

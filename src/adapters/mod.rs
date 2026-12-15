@@ -17,12 +17,14 @@ mod birth_time;
 mod context;
 pub(crate) use birth_time::{native_birth_time_ms, native_file_birth_time_ms};
 
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
 mod embedded_media;
 pub(crate) mod file_capture;
 mod gate;
+mod native_payload;
 mod paths;
 pub use paths::{CapturePaths, capture_paths};
 pub mod jsonl;
@@ -35,7 +37,7 @@ pub mod vscode;
 pub use file_capture::{BusyCapture, write_file_capture};
 pub(crate) use file_capture::{NativeLocation, commit_staged, kept_capture};
 pub(crate) use gate::collect_sidecars;
-pub use gate::{CapturedFile, EnumerateGate};
+pub use gate::{CapturedFile, EnumerateGate, trusted_bookmark};
 pub use supersede::{BodySettlement, RevisionCheck, revision_check, settle_changed_body};
 pub(crate) use supersede::{CaptureOrdering, capture_ordering, revision_check_for_adapter};
 
@@ -45,11 +47,12 @@ pub fn is_hosted_source(source: &str) -> bool {
 
 /// Sources whose Adapters currently participate in pulls and exports.
 /// Keep this list aligned with [`adapter_for`] as each adapter slice lands.
-pub const AVAILABLE_SOURCES: [&str; 6] = [
+pub const AVAILABLE_SOURCES: [&str; 7] = [
     claude::SOURCE,
     codex::SOURCE,
     pi::SOURCE,
     cursor::SOURCE,
+    agy::SOURCE,
     t3::SOURCE,
     "chatgpt",
 ];
@@ -370,8 +373,21 @@ pub trait Adapter {
         Ok(None)
     }
 
-    /// Source name: `claude`, `codex`, `pi`, `cursor`, `vscode`.
+    /// Source name: `claude`, `codex`, `pi`, `cursor`, `agy`, `vscode`.
     fn source(&self) -> &'static str;
+
+    /// The oldest adapter revision whose Captures prove a Bookmark safe to
+    /// prune by. Raise it when a release learns to see native files an
+    /// older one could not, and those files may predate the Bookmark. Until
+    /// a Capture of at least this revision exists for the Host, Enumerate
+    /// runs without a Bookmark once (see [`trusted_bookmark`]).
+    fn bookmark_adapter_version(&self) -> u32 {
+        0
+    }
+
+    /// The Source's built-in display name (Views' `source_name`);
+    /// `[views] source-names` overrides it.
+    fn display_name(&self) -> &'static str;
 
     /// Whether `superseded_native_id` is a Source-format identity bug that
     /// the canonical Capture can authoritatively retire.
@@ -467,6 +483,11 @@ pub trait Adapter {
 /// found on disk back to their Adapter's `extract`. `None` for a Source
 /// whose Adapter hasn't landed yet: its Captures are preserved and simply
 /// skipped until it does.
+/// Display name for a Source: its Adapter's built-in name, if it has one.
+pub fn display_name(source: &str) -> Option<&'static str> {
+    adapter_for(source).map(|adapter| adapter.display_name())
+}
+
 pub fn adapter_for(source: &str) -> Option<&'static dyn Adapter> {
     match source {
         "chatgpt" => Some(&crate::chatgpt::ChatGptAdapter),
@@ -474,6 +495,7 @@ pub fn adapter_for(source: &str) -> Option<&'static dyn Adapter> {
         codex::SOURCE => Some(&codex::CodexAdapter),
         pi::SOURCE => Some(&pi::PiAdapter),
         cursor::SOURCE => Some(&cursor::CursorAdapter),
+        agy::SOURCE => Some(&agy::AgyAdapter),
         t3::SOURCE => Some(&t3::T3Adapter),
         _ => None,
     }

@@ -35,11 +35,14 @@ pub fn orchestrator(thread_id: &str, host: &str, revision: i64) -> OrchestratorP
             provider_source: Some("claude".into()),
             provider_native_id: Some("provider-1".into()),
             reason: None,
+            runs: None,
+            handoff_run: None,
         }],
         messages: vec![OrchestratorMessage {
             role: "user".into(),
             text: "hello".into(),
             timestamp_ms: Some(2),
+            run_ordinal: None,
         }],
         turns: vec![OrchestratorTurn {
             native_id: "turn-1".into(),

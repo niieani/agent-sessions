@@ -24,6 +24,10 @@ use std::path::Path;
 
 pub struct ChatGptAdapter;
 impl Adapter for ChatGptAdapter {
+    fn display_name(&self) -> &'static str {
+        "ChatGPT"
+    }
+
     fn capture_native_id<'a>(&self, native_id: &'a str) -> &'a str {
         native_id.split_once('~').map_or(native_id, |(id, _)| id)
     }

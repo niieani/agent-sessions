@@ -199,7 +199,7 @@ pub(crate) fn export_with_repository_lookup<W: Write>(
             }
             let refs = crate::pull::selection::enumerate(
                 adapter,
-                root,
+                &roots.enumeration_roots(source),
                 &EnumerateGate::bookmark_only(since),
                 exclude_paths,
             )

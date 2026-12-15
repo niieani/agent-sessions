@@ -80,6 +80,10 @@ pub fn default_store_root() -> PathBuf {
 pub struct CursorAdapter;
 
 impl Adapter for CursorAdapter {
+    fn display_name(&self) -> &'static str {
+        "Cursor"
+    }
+
     fn capture_stem(&self, id: &str) -> String {
         crate::adapters::sqlite::capture_stem(id)
     }

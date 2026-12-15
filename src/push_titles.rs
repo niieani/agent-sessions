@@ -112,15 +112,7 @@ fn validate_source(source: Option<&str>) -> Result<()> {
 fn local_host(archive_root: &Path) -> Result<(String, StoreRoots)> {
     let config = FleetConfig::load(archive_root)?.unwrap_or_default();
     let hosts = if config.hosts.is_empty() {
-        vec![HostConfig::localhost(
-            crate::pull::local_hostname(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )]
+        vec![HostConfig::localhost(crate::pull::local_hostname())]
     } else {
         config.hosts
     };

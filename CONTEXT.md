@@ -7,7 +7,7 @@ A durable, tool-independent archive of the conversations a user has with AI agen
 ### Sources & ingestion
 
 **Source**:
-One supported native producer whose Store contributes Sessions or Augmentations to the Archive. A Source may be an agent vendor (Claude Code, Codex, Cursor, VS Code, Pi), an Orchestrator (T3 Code), or a Hosted Source (ChatGPT).
+One supported native producer whose Store contributes Sessions or Augmentations to the Archive. A Source may be an agent vendor (Claude Code, Codex, Cursor, VS Code, Pi, Antigravity CLI), an Orchestrator (T3 Code), or a Hosted Source (ChatGPT).
 _Avoid_: agent, vendor, tool, client
 
 **Hosted Source**:
@@ -161,7 +161,7 @@ An Orchestrator's record of one provider-owned interaction, distinct from both i
 _Avoid_: provider session (for the interaction), runtime (for the identity)
 
 **Orchestrator Link**:
-A provenance-bearing relation between an Orchestrator Thread and an underlying Session, resolved only from exact native provider identity evidence. An unresolved or ambiguous relation remains preserved as a fact and contributes no Augmentation.
+A provenance-bearing relation between an Orchestrator Thread and an underlying Session, resolved only from exact native provider identity evidence. A Thread that switched provider Session links each Session for the runs it recorded serving, in order. An unresolved or ambiguous relation (two identities with no recorded or overlapping run ranges) remains preserved as a fact and contributes no Augmentation.
 _Avoid_: alias, guessed match, inferred session
 
 **Recovered Session**:
@@ -169,7 +169,7 @@ A Session whose Store no longer holds it, rebuilt from the Dialog an Orchestrato
 _Avoid_: fallback session, T3 session, synthetic session
 
 **Augmentation**:
-Facts from a resolved Orchestrator Thread attached to an underlying Session without changing that Session's identity, Projection winner, or Source-owned Conversation. Augmentation is additive and provenance-bearing; it never silently substitutes Orchestrator Dialog for Source Dialog.
+Facts from a resolved Orchestrator Thread attached to an underlying Session without changing that Session's identity, Projection winner, or Source-owned Conversation. Augmentation is additive and provenance-bearing; it never silently substitutes Orchestrator Dialog for Source Dialog. One stated exception: where the Orchestrator hands a Source the user's message wrapped in its own harness text (T3 Code running the Antigravity CLI), the Orchestrator's own record of the user's words is read in place of the wrapped provider user text once the Link resolves; likewise the context handoff an Orchestrator injects when a Thread switches Session is harness text, not the user's. The Capture and extracted Conversation keep the provider text.
 _Avoid_: overlay, merge, replacement, fallback
 
 ### Media

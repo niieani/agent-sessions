@@ -3,7 +3,7 @@ use crate::adapters::{Adapter, Capture, EnumerateGate, SessionRef};
 use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(crate) fn excluded_capture(
@@ -43,14 +43,28 @@ pub(crate) struct Enumeration {
     pub failed: BTreeMap<String, String>,
 }
 
+/// Enumerate every root of one Source; a Source may span several roots on a
+/// Host (agy: the CLI root and T3's provider roots).
+fn enumerate_roots(
+    adapter: &dyn Adapter,
+    roots: &[PathBuf],
+    gate: &EnumerateGate,
+) -> Result<Vec<SessionRef>> {
+    let mut all = Vec::new();
+    for root in roots {
+        all.extend(adapter.enumerate(root, gate)?);
+    }
+    Ok(all)
+}
+
 pub(crate) fn enumerate(
     adapter: &dyn Adapter,
-    root: &Path,
+    roots: &[PathBuf],
     gate: &EnumerateGate,
     patterns: &[String],
 ) -> Result<Enumeration> {
     // Elect over the complete Store, never over just the changed copies.
-    let all = adapter.enumerate(root, &EnumerateGate::default())?;
+    let all = enumerate_roots(adapter, roots, &EnumerateGate::default())?;
     let mut winners = BTreeMap::<String, SessionRef>::new();
     let mut retry_later = BTreeMap::new();
     let mut failed = BTreeMap::new();
@@ -81,8 +95,7 @@ pub(crate) fn enumerate(
     if gate.since().is_some() {
         // Preserve each Adapter's own incremental and retry semantics, after
         // election. A losing copy can never become winner just by changing.
-        let eligible: BTreeSet<_> = adapter
-            .enumerate(root, gate)?
+        let eligible: BTreeSet<_> = enumerate_roots(adapter, roots, gate)?
             .into_iter()
             .map(|s| (s.native_id, s.path))
             .collect();
@@ -132,6 +145,9 @@ mod tests {
         allow_capture: bool,
     }
     impl Adapter for Probe {
+        fn display_name(&self) -> &'static str {
+            "Probe"
+        }
         fn source(&self) -> &'static str {
             "claude"
         }
@@ -173,7 +189,7 @@ mod tests {
                     busy,
                     allow_capture: false,
                 },
-                dir.path(),
+                &[dir.path().to_path_buf()],
                 &EnumerateGate::default(),
                 &["**/eval/**".into()],
             )
@@ -208,6 +224,7 @@ mod tests {
                     allow_capture: true,
                 },
                 &dir.path().join("store"),
+                &[dir.path().join("store")],
                 "fixture",
             )
             .unwrap();
@@ -230,7 +247,7 @@ mod tests {
         });
         let result = enumerate(
             &crate::adapters::codex::CodexAdapter,
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/store"),
+            &[Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/store")],
             &EnumerateGate::default(),
             &["**/eval/**".into()],
         );

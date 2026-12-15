@@ -1035,6 +1035,16 @@ fn render_augmentations(out: &mut String, augmentations: &[Augmentation]) {
             "    checkpointCount: {}",
             augmentation.checkpoint_count
         );
+        for (key, pointer) in [
+            ("continuesFrom", &augmentation.continues_from),
+            ("continuedIn", &augmentation.continued_in),
+        ] {
+            if let Some(pointer) = pointer {
+                let _ = writeln!(out, "    {key}:");
+                let _ = writeln!(out, "      source: {}", yaml_native_str(&pointer.source));
+                let _ = writeln!(out, "      id: {}", yaml_native_str(&pointer.native_id));
+            }
+        }
     }
 }
 
@@ -1280,6 +1290,8 @@ mod tests {
             linked_pull_request: None,
             turn_count: 3,
             checkpoint_count: 1,
+            continues_from: None,
+            continued_in: None,
         };
         let mut out = String::new();
         render_augmentations(

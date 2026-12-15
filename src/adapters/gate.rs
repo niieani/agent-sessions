@@ -226,6 +226,45 @@ impl EnumerateGate {
     }
 }
 
+/// The Bookmark Enumerate may prune by for one (Host, Source): `bookmark`,
+/// unless the Source's [`super::Adapter::bookmark_adapter_version`] is newer
+/// than every Capture the Archive holds for that Host. Then the pass runs
+/// without one, so native files an older release could not see are found
+/// even below pruned directories. The first such pass refreshes every live
+/// Session to the current revision, which settles it. Decided from the
+/// Capture sidecars alone, so a rebuilt Archive decides the same way.
+pub fn trusted_bookmark(
+    captures_dir: &Path,
+    host: &str,
+    source: &str,
+    bookmark: Option<i64>,
+) -> Result<Option<i64>> {
+    let Some(bookmark) = bookmark else {
+        return Ok(None);
+    };
+    let required =
+        super::adapter_for(source).map_or(0, |adapter| adapter.bookmark_adapter_version());
+    if required == 0 {
+        return Ok(Some(bookmark));
+    }
+    let mut sidecars = Vec::new();
+    collect_sidecars(&captures_dir.join(host).join(source), &mut sidecars)?;
+    let proven = sidecars.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<CaptureMeta>(&raw).ok())
+            .is_some_and(|meta| meta.adapter_version >= required)
+    });
+    if !proven {
+        tracing::info!(
+            host,
+            source,
+            "no Capture of the current revision yet; enumerating without the Bookmark once"
+        );
+    }
+    Ok(proven.then_some(bookmark))
+}
+
 /// Recursively collect `*.meta.json` sidecar paths under `dir`. A missing
 /// `dir` is an empty result, not an error.
 pub(crate) fn collect_sidecars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {

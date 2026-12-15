@@ -328,6 +328,31 @@ pub struct OrchestratorLinkFact {
     pub provider_source: Option<String>,
     pub provider_native_id: Option<String>,
     pub reason: Option<String>,
+    /// The Thread runs this provider identity served, as the Orchestrator
+    /// recorded them (first and last run ordinal). Absent when not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<RunRange>,
+    /// The run at which the Orchestrator handed this provider identity the
+    /// Thread's earlier context (a context handoff), if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_run: Option<i64>,
+}
+
+/// An inclusive range of Orchestrator run ordinals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRange {
+    pub first: i64,
+    pub last: i64,
+}
+
+impl RunRange {
+    pub fn contains(&self, ordinal: i64) -> bool {
+        self.first <= ordinal && ordinal <= self.last
+    }
+
+    pub fn overlaps(&self, other: &RunRange) -> bool {
+        self.first <= other.last && other.first <= self.last
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +360,9 @@ pub struct OrchestratorMessage {
     pub role: String,
     pub text: String,
     pub timestamp_ms: Option<i64>,
+    /// Ordinal of the Orchestrator run the message belongs to, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_ordinal: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,4 +447,17 @@ pub struct Augmentation {
     pub linked_pull_request: Option<String>,
     pub turn_count: u32,
     pub checkpoint_count: u32,
+    /// When the Thread switched provider Sessions: the Session it ran in
+    /// before this one, and the one it moved on to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_from: Option<SessionPointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_in: Option<SessionPointer>,
+}
+
+/// A Session named by its Source and native id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPointer {
+    pub source: String,
+    pub native_id: String,
 }

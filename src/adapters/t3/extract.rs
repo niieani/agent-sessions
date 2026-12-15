@@ -9,8 +9,9 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     let mut thread = None;
     let mut runtime = None;
     let mut imported = false;
-    let mut v2_links = Vec::new();
+    let mut v2 = V2Facts::default();
     let mut messages = Vec::new();
+    let mut message_runs = Vec::new();
     let mut turns = Vec::new();
     let mut activities = Vec::new();
     let mut checkpoint_count = 0_u32;
@@ -34,16 +35,20 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
         if matches!(table, "projection_projects" | "orchestration_events") {
             collect_repository_urls(&columns, &mut repository_urls);
         }
-        let table = decode_v2_row(table, &mut columns, &mut v2_links)?;
+        let table = decode_v2_row(table, &mut columns, &mut v2)?;
         match table {
             "projection_projects" => project = Some(columns),
             "projection_threads" => thread = Some(columns),
             "provider_session_runtime" => runtime = Some(columns),
-            "projection_thread_messages" => messages.push(OrchestratorMessage {
-                role: text(&columns, "role").unwrap_or_default(),
-                text: text(&columns, "text").unwrap_or_default(),
-                timestamp_ms: timestamp(&columns, "created_at"),
-            }),
+            "projection_thread_messages" => {
+                message_runs.push(text(&columns, "run_id"));
+                messages.push(OrchestratorMessage {
+                    role: text(&columns, "role").unwrap_or_default(),
+                    text: text(&columns, "text").unwrap_or_default(),
+                    timestamp_ms: timestamp(&columns, "created_at"),
+                    run_ordinal: None,
+                });
+            }
             "projection_turns" => turns.push(OrchestratorTurn {
                 native_id: text(&columns, "turn_id")
                     .or_else(|| scalar_string(&columns, "row_id"))
@@ -63,10 +68,16 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     }
     let project = project.context("T3 Capture lacks Project projection")?;
     let thread = thread.context("T3 Capture lacks Thread projection")?;
-    let mut link_facts = if v2_links.is_empty() {
+    for (message, run) in messages.iter_mut().zip(&message_runs) {
+        message.run_ordinal = run
+            .as_ref()
+            .and_then(|run| v2.run_ordinals.get(run))
+            .copied();
+    }
+    let mut link_facts = if v2.links.is_empty() {
         runtime.as_ref().map(link_fact).into_iter().collect()
     } else {
-        v2_links
+        v2.resolved_links()
     };
     if imported
         && link_facts.is_empty()
@@ -169,12 +180,16 @@ pub(super) fn link_fact(runtime: &BTreeMap<String, Value>) -> OrchestratorLinkFa
         provider_source: None,
         provider_native_id: None,
         reason: Some(reason.into()),
+        runs: None,
+        handoff_run: None,
     };
     let unsupported = |reason: String| OrchestratorLinkFact {
         status: OrchestratorLinkStatus::Unsupported,
         provider_source: None,
         provider_native_id: None,
         reason: Some(reason),
+        runs: None,
+        handoff_run: None,
     };
     let Some(provider) = provider else {
         return malformed("missing provider_name");
@@ -229,6 +244,8 @@ pub(super) fn link_fact(runtime: &BTreeMap<String, Value>) -> OrchestratorLinkFa
         provider_source: Some(source.into()),
         provider_native_id: Some(native_id.into()),
         reason: None,
+        runs: None,
+        handoff_run: None,
     }
 }
 
@@ -240,11 +257,53 @@ fn is_uuid(value: &str) -> bool {
         })
 }
 
+/// Facts gathered across a v2 Capture's rows and joined once all are read.
+#[derive(Default)]
+struct V2Facts {
+    /// Root provider threads: their id, run range and link fact.
+    links: Vec<(Option<String>, Option<RunRange>, OrchestratorLinkFact)>,
+    run_ordinals: BTreeMap<String, i64>,
+    /// Context handoffs: (to provider thread id, target run id).
+    handoffs: Vec<(String, String)>,
+}
+
+impl V2Facts {
+    /// Each provider thread's fact with its recorded run range and the run
+    /// at which a context handoff delivered the Thread's earlier context.
+    fn resolved_links(self) -> Vec<OrchestratorLinkFact> {
+        let Self {
+            links,
+            run_ordinals,
+            handoffs,
+        } = self;
+        links
+            .into_iter()
+            .map(|(provider_thread, runs, mut fact)| {
+                if fact.status == OrchestratorLinkStatus::Candidate {
+                    fact.runs = runs;
+                    fact.handoff_run = handoffs
+                        .iter()
+                        .filter(|(to, _)| Some(to) == provider_thread.as_ref())
+                        .filter_map(|(_, run)| run_ordinals.get(run).copied())
+                        .min();
+                }
+                fact
+            })
+            .collect()
+    }
+}
+
+fn run_range(columns: &BTreeMap<String, Value>) -> Option<RunRange> {
+    let first = columns.get("first_run_ordinal")?.as_i64()?;
+    let last = columns.get("last_run_ordinal")?.as_i64()?;
+    (first <= last).then_some(RunRange { first, last })
+}
+
 // Old Capture tables remain decodable: archives must rebuild without live Stores.
 fn decode_v2_row<'a>(
     table: &'a str,
     columns: &mut BTreeMap<String, Value>,
-    links: &mut Vec<OrchestratorLinkFact>,
+    v2: &mut V2Facts,
 ) -> Result<&'a str> {
     if !table.starts_with("orchestration_v2_projection_") {
         return Ok(table);
@@ -292,7 +351,20 @@ fn decode_v2_row<'a>(
         "orchestration_v2_projection_provider_threads" => {
             // Native children are not the enclosing app Thread's Session.
             if !present(columns, "owner_node_id") {
-                links.push(v2_link(&payload));
+                v2.links.push((
+                    text(columns, "provider_thread_id"),
+                    run_range(columns),
+                    v2_link(&payload),
+                ));
+            }
+            Ok(table)
+        }
+        "orchestration_v2_projection_context_handoffs" => {
+            if let (Some(to), Some(run)) = (
+                text(columns, "to_provider_thread_id"),
+                text(columns, "target_run_id"),
+            ) {
+                v2.handoffs.push((to, run));
             }
             Ok(table)
         }
@@ -304,6 +376,12 @@ fn decode_v2_row<'a>(
             Ok("projection_thread_messages")
         }
         "orchestration_v2_projection_runs" => {
+            if let (Some(run), Some(ordinal)) = (
+                text(columns, "run_id"),
+                columns.get("ordinal").and_then(Value::as_i64),
+            ) {
+                v2.run_ordinals.insert(run, ordinal);
+            }
             columns.insert(
                 "turn_id".into(),
                 columns
@@ -355,6 +433,8 @@ fn v2_link(payload: &Value) -> OrchestratorLinkFact {
         provider_source: None,
         provider_native_id: None,
         reason: Some(reason.into()),
+        runs: None,
+        handoff_run: None,
     };
     let native = &payload["nativeThreadRef"];
     let Some(driver) = native["driver"].as_str() else {
@@ -363,9 +443,12 @@ fn v2_link(payload: &Value) -> OrchestratorLinkFact {
             "missing nativeThreadRef.driver",
         );
     };
+    // T3 records no provider_session_runtime rows for antigravity; the
+    // provider thread's strong native ref is the agy conversation id.
     let source = match driver {
         "codex" => "codex",
         "claudeAgent" => "claude",
+        "antigravity" => crate::adapters::agy::SOURCE,
         _ => {
             return fail(
                 OrchestratorLinkStatus::Unsupported,
@@ -393,6 +476,8 @@ fn v2_link(payload: &Value) -> OrchestratorLinkFact {
         provider_source: Some(source.into()),
         provider_native_id: Some(id.into()),
         reason: None,
+        runs: None,
+        handoff_run: None,
     }
 }
 

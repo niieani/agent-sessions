@@ -8,6 +8,7 @@
 mod common;
 mod support;
 
+mod agy_integration;
 mod archival_core;
 mod bundle_roundtrip;
 mod capture_collisions;

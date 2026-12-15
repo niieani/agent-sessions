@@ -93,13 +93,18 @@ fn pull_ssh_source(
     source: &str,
 ) -> Result<SourcePullStats> {
     let mut db = archive.db()?;
-    let since = db.bookmark(&host.name, source)?;
+    let since = crate::adapters::trusted_bookmark(
+        &archive.captures_dir(),
+        &host.name,
+        source,
+        db.bookmark(&host.name, source)?,
+    )?;
     let mut export_cmd = remote_export_command(
         host.remote_bin(),
         &host.name,
         source,
         since,
-        host.source_root_override(source),
+        &host.export_root_overrides(source),
     );
     export_cmd.push_str(" --skip-repository-lookup");
     let config = crate::fleet::FleetConfig::load(archive.root())?.unwrap_or_default();
@@ -179,6 +184,34 @@ fn validate_remote_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_exports_forward_the_t3_root_and_others_only_their_own() {
+        let host = HostConfig {
+            agy_root: Some("/agy".into()),
+            t3_root: Some("/t3".into()),
+            pi_root: Some("/pi".into()),
+            ..HostConfig::localhost("studio".into())
+        };
+        let flags = |source| {
+            host.export_root_overrides(source)
+                .into_iter()
+                .map(|(flag, root)| format!("{flag}={}", root.display()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags("agy"), ["agy=/agy", "t3=/t3"]);
+        assert_eq!(flags("t3"), ["t3=/t3"]);
+        assert_eq!(flags("pi"), ["pi=/pi"]);
+        assert!(flags("claude").is_empty());
+        let t3_only = HostConfig {
+            t3_root: Some("/t3".into()),
+            ..HostConfig::localhost("studio".into())
+        };
+        assert_eq!(
+            t3_only.export_root_overrides("agy"),
+            [("t3", std::path::Path::new("/t3"))]
+        );
+    }
 
     #[test]
     fn remote_manifest_must_echo_requested_bookmark() {
