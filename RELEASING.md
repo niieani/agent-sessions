@@ -17,7 +17,7 @@ an unchanged version.
    `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`.
 3. Check that the release does not regenerate existing Digests:
 
-   - `cargo test --locked --test digest_upgrade` must pass. It loads every
+   - `cargo test --locked --test it digest_upgrade::` must pass. It loads every
      `tests/fixtures/digest-upgrade/<release>/digests` tree with an unchanged
      Dialog and requires zero candidates and no model calls through the library,
      and `0 new · 0 redo` with no warning through `digest --dry-run`. If this release changes the stored Digest

@@ -30,8 +30,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-      # Full debug info for ~80 test binaries exhausts the hosted runner disk.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
