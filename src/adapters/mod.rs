@@ -27,6 +27,8 @@ mod gate;
 mod native_payload;
 mod paths;
 pub use paths::{CapturePaths, capture_paths};
+pub mod revisions;
+pub use revisions::RevisionDialog;
 pub mod jsonl;
 pub mod pi;
 pub(crate) mod sqlite;
@@ -509,6 +511,21 @@ pub trait Adapter {
         _direct_parent: Option<&Capture>,
     ) -> Result<Option<Conversation>> {
         self.extract(capture)
+    }
+
+    /// The Conversation a retained Prior Revision of this Session holds,
+    /// extracted like the current Capture, plus the Messages the body
+    /// withdrew itself (a native rollback). Extract joins these with the
+    /// current Capture ([`revisions::join_prior_revisions`]); Sources that
+    /// record no withdrawal keep the default.
+    fn revision_dialog(
+        &self,
+        capture: &Capture,
+        direct_parent: Option<&Capture>,
+    ) -> Result<Option<RevisionDialog>> {
+        Ok(self
+            .extract_with_parent(capture, direct_parent)?
+            .map(RevisionDialog::plain))
     }
 
     /// Project one captured native archival unit through its Source-owned

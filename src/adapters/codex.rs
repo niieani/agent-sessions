@@ -42,8 +42,8 @@ use super::native_payload;
 use super::sqlite::{open_read_only, table_columns};
 use super::{
     Adapter, Capture, CaptureMeta, CaptureOutcome, CapturedGoalAttachment, CapturedSourceFile,
-    EnumerateGate, GoalAttachmentStatus, NativeFileRef, SessionKind, SessionRef, mtime_ms, now_ms,
-    write_capture_meta, write_file_capture,
+    EnumerateGate, GoalAttachmentStatus, NativeFileRef, RevisionDialog, SessionKind, SessionRef,
+    mtime_ms, now_ms, write_capture_meta, write_file_capture,
 };
 use crate::model::{
     Conversation, GitSnapshot, InheritedContext, Message, MessageKind, Role, SubagentParent,
@@ -345,17 +345,18 @@ impl Adapter for CodexAdapter {
     /// whose parent replay is identified by native response ids project their
     /// own Dialog.
     fn extract(&self, capture: &Capture) -> Result<Option<Conversation>> {
-        extract_conversation(capture, None)
+        Ok(extract_conversation(capture, None)?.map(|dialog| dialog.conversation))
     }
 
     /// The whole body's Dialog: guardians, gated children, and replayed
     /// parent items included, so two bodies of one Session compare equal
     /// exactly when they hold the same Messages.
     fn body_dialog(&self, capture: &Capture) -> Result<Conversation> {
-        project_dialog(
+        Ok(project_dialog(
             capture,
             Extraction::new(None, None, None, &capture.meta.goal_attachments),
-        )
+        )?
+        .conversation)
     }
 
     fn direct_parent_native_id(&self, capture: &Capture) -> Result<Option<String>> {
@@ -369,6 +370,17 @@ impl Adapter for CodexAdapter {
         capture: &Capture,
         direct_parent: Option<&Capture>,
     ) -> Result<Option<Conversation>> {
+        Ok(extract_conversation(capture, direct_parent)?.map(|dialog| dialog.conversation))
+    }
+
+    /// A Prior Revision's Conversation, extracted like the Capture, with the
+    /// Messages its own `thread_rolled_back` events withdrew: Codex drops
+    /// those turns when it rewrites the file, and that drop is no Cut.
+    fn revision_dialog(
+        &self,
+        capture: &Capture,
+        direct_parent: Option<&Capture>,
+    ) -> Result<Option<RevisionDialog>> {
         extract_conversation(capture, direct_parent)
     }
 
@@ -680,7 +692,7 @@ fn retain_resolved_goal_attachments(
 fn extract_conversation(
     capture: &Capture,
     direct_parent: Option<&Capture>,
-) -> Result<Option<Conversation>> {
+) -> Result<Option<RevisionDialog>> {
     let child = inspect_child(capture)?;
     if child.is_guardian || (child.is_subagent && child.subagent_parent.is_none()) {
         return Ok(None);
@@ -713,7 +725,7 @@ fn extract_conversation(
 }
 
 /// Stream every record of `capture` through `state`.
-fn project_dialog(capture: &Capture, mut state: Extraction<'_>) -> Result<Conversation> {
+fn project_dialog(capture: &Capture, mut state: Extraction<'_>) -> Result<RevisionDialog> {
     let mut reader = open_capture(capture)?;
     while let Some(line) = reader.next_raw()? {
         let Ok(text) = std::str::from_utf8(line) else {
@@ -726,7 +738,11 @@ fn project_dialog(capture: &Capture, mut state: Extraction<'_>) -> Result<Conver
         };
         state.record(&envelope, capture)?;
     }
-    Ok(state.finish(capture))
+    let withdrawn = std::mem::take(&mut state.rollback).finish(state.messages.len());
+    Ok(RevisionDialog {
+        conversation: state.finish(capture),
+        withdrawn,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -836,6 +852,7 @@ struct EventPayload<'a> {
     changes: Option<&'a RawValue>,
     #[serde(borrow)]
     thread_settings: Option<&'a RawValue>,
+    num_turns: Option<u64>,
 }
 
 /// Parse a RawValue holding a JSON string.
@@ -1198,6 +1215,175 @@ struct Extraction<'a> {
     facts: TranscriptFacts,
     settings_model: Option<String>,
     settings_reasoning_effort: Option<String>,
+    rollback: RollbackTurns,
+}
+
+/// Codex's legacy rollback accounting (`codex-rs` thread-store
+/// `rollout_migration/rollback.rs`), over Messages: `thread_rolled_back
+/// {num_turns}` undoes the last `num_turns` user turns still alive. A turn
+/// starts at a user `message` that is not injected context, or at an
+/// inter-agent `agent_message`; when it is not the first turn, a run of
+/// injected context right before it (an interruption notice) goes with it.
+/// Withdrawn Messages stay in this body's Conversation — extraction of one
+/// body is linear — and only tell a later join that dropping them was the
+/// user's undo rather than a Cut.
+#[derive(Default)]
+struct RollbackTurns {
+    /// Message index each live turn starts at.
+    starts: Vec<usize>,
+    /// Message index where the current run of injected context began.
+    context_run: Option<usize>,
+    withdrawn: Vec<bool>,
+}
+
+impl RollbackTurns {
+    fn observe(&mut self, item: &ItemPayload<'_>, message_count: usize) {
+        match rollback_role(item) {
+            RollbackRole::Boundary => {
+                let start = match self.context_run {
+                    Some(run) if !self.starts.is_empty() => run,
+                    _ => message_count,
+                };
+                self.starts.push(start);
+                self.context_run = None;
+            }
+            RollbackRole::Context => {
+                self.context_run.get_or_insert(message_count);
+            }
+            RollbackRole::Other => self.context_run = None,
+        }
+    }
+
+    fn roll_back(&mut self, num_turns: u64, message_count: usize) {
+        self.withdrawn.resize(message_count, false);
+        self.context_run = None;
+        let Ok(count) = usize::try_from(num_turns) else {
+            return;
+        };
+        if count == 0 || self.starts.is_empty() {
+            return;
+        }
+        let surviving = self.starts.len().saturating_sub(count);
+        let cut = self.starts[surviving];
+        for withdrawn in &mut self.withdrawn[cut..] {
+            *withdrawn = true;
+        }
+        self.starts.truncate(surviving);
+    }
+
+    /// Follow the fallback purge: `removed` Message indices are gone.
+    fn purge(&mut self, removed: &HashSet<usize>, message_count: usize) {
+        self.withdrawn.resize(message_count, false);
+        let mut index = 0;
+        self.withdrawn.retain(|_| {
+            let keep = !removed.contains(&index);
+            index += 1;
+            keep
+        });
+        let shift = |at: usize| at - removed.iter().filter(|&&gone| gone < at).count();
+        for start in &mut self.starts {
+            *start = shift(*start);
+        }
+        self.context_run = self.context_run.map(shift);
+    }
+
+    fn finish(mut self, message_count: usize) -> Vec<bool> {
+        self.withdrawn.resize(message_count, false);
+        self.withdrawn
+    }
+}
+
+enum RollbackRole {
+    Boundary,
+    Context,
+    Other,
+}
+
+/// How Codex's legacy rollback counts one response item.
+fn rollback_role(item: &ItemPayload<'_>) -> RollbackRole {
+    match (item.kind.as_deref(), item.role.as_deref()) {
+        (Some("agent_message"), _) => RollbackRole::Boundary,
+        (Some("message"), Some("user")) => {
+            let texts = text_parts(parse_content(item.content).as_ref());
+            if texts.iter().any(|text| is_contextual_user_text(text)) {
+                RollbackRole::Context
+            } else {
+                RollbackRole::Boundary
+            }
+        }
+        (Some("message"), Some("developer")) => {
+            let texts = text_parts(parse_content(item.content).as_ref());
+            if texts.iter().any(|text| is_contextual_developer_text(text)) {
+                RollbackRole::Context
+            } else {
+                RollbackRole::Other
+            }
+        }
+        _ => RollbackRole::Other,
+    }
+}
+
+/// Injected user context as Codex's frozen legacy matcher recognizes it.
+fn is_contextual_user_text(text: &str) -> bool {
+    let text = text.trim();
+    [
+        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+        ("<environment_context>", "</environment_context>"),
+        ("<skill>", "</skill>"),
+        ("<user_shell_command>", "</user_shell_command>"),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<subagent_notification>", "</subagent_notification>"),
+        ("<recommended_plugins>", "</recommended_plugins>"),
+        ("<goal_context>", "</goal_context>"),
+        ("<hook_prompt", "</hook_prompt>"),
+    ]
+    .iter()
+    .any(|(start, end)| text.starts_with(start) && text.ends_with(end))
+        || (text.starts_with("<external_")
+            && text
+                .split_once('>')
+                .and_then(|(start, _)| start.strip_prefix("<external_"))
+                .is_some_and(|key| text.ends_with(&format!("</external_{key}>"))))
+        || (text.starts_with("<codex_internal_context")
+            && text.ends_with("</codex_internal_context>"))
+        || text.starts_with(
+            "Warning: The maximum number of unified exec processes you can keep open is",
+        )
+        || (text.starts_with("Warning: apply_patch was requested via ")
+            && text.ends_with("Use the apply_patch tool instead of exec_command."))
+        || text.starts_with(
+            "Warning: Your account was flagged for potentially high-risk cyber activity",
+        )
+}
+
+/// Injected developer context as Codex's frozen legacy matcher recognizes it.
+fn is_contextual_developer_text(text: &str) -> bool {
+    let text = text.trim_start();
+    [
+        "<permissions instructions>",
+        "<model_switch>",
+        "<managed_developer_instructions>",
+        "<apps_instructions>",
+        "<catalog_apps_instructions>",
+        "<collaboration_mode>",
+        "<multi_agent_mode>",
+        "<environments_instructions>",
+        "<git_attribution>",
+        "<plugins_instructions>",
+        "<realtime_conversation>",
+        "<skills_instructions>",
+        "<tools>",
+        "<personality_spec>",
+        "<token_budget>",
+        "<context_window>",
+        "<context_window_guidance>",
+        "<rollout_budget>",
+    ]
+    .iter()
+    .any(|prefix| {
+        text.get(..prefix.len())
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
+    })
 }
 
 impl<'a> Extraction<'a> {
@@ -1228,6 +1414,7 @@ impl<'a> Extraction<'a> {
             facts: TranscriptFacts::default(),
             settings_model: None,
             settings_reasoning_effort: None,
+            rollback: RollbackTurns::default(),
         }
     }
 
@@ -1294,6 +1481,7 @@ impl<'a> Extraction<'a> {
                 let Ok(item) = serde_json::from_str::<ItemPayload>(payload.get()) else {
                     return Ok(());
                 };
+                self.rollback.observe(&item, self.messages.len());
                 if item.id.as_deref().is_some_and(|id| {
                     self.skipped_item_ids
                         .is_some_and(|parent_ids| parent_ids.contains(id))
@@ -1335,6 +1523,11 @@ impl<'a> Extraction<'a> {
                     return Ok(());
                 };
                 match event.kind.as_deref() {
+                    Some("thread_rolled_back") => {
+                        if let Some(num_turns) = event.num_turns {
+                            self.rollback.roll_back(num_turns, self.messages.len());
+                        }
+                    }
                     // A native title; latest wins.
                     Some("thread_name_updated") => {
                         if let Some(name) = raw_str(event.thread_name)
@@ -1412,6 +1605,8 @@ impl<'a> Extraction<'a> {
                 }
                 if !self.saw_real_assistant {
                     self.saw_real_assistant = true;
+                    let removed: HashSet<usize> = self.fallback_indices.iter().copied().collect();
+                    self.rollback.purge(&removed, self.messages.len());
                     purge_fallbacks(
                         &mut self.messages,
                         &mut self.fallback_indices,
