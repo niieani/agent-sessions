@@ -17,7 +17,7 @@
 //! lost Dialog nothing explains and then continued past it, the agent
 //! resumed without that Dialog: a History Join marks the place.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
@@ -134,7 +134,11 @@ pub fn join_prior_revisions(
     {
         return Ok(());
     }
-    let revisions = prior_revisions(capture)?;
+    let mut revisions = prior_revisions(capture)?;
+    // Only earlier states of this Capture's own native file: other files
+    // sharing the Session id (copies that continued elsewhere) are separate
+    // conversations, kept as evidence but never joined.
+    revisions.retain(|revision| same_native_file(adapter, &capture.meta, &revision.meta));
     if revisions.is_empty() {
         return Ok(());
     }
@@ -151,6 +155,17 @@ pub fn join_prior_revisions(
     }
     if earlier.is_empty() {
         return Ok(());
+    }
+    if let Some(parent) = direct_parent {
+        // A child's old body may replay its parent's Dialog in a shape the
+        // Adapter no longer recognises. The join restores only the child's
+        // own Dialog: never a Message the parent holds that the current
+        // body does not.
+        let inherited = parent_dialog(adapter, parent)?;
+        let current_keys: HashSet<OwnedKey> = current.messages.iter().map(owned_key).collect();
+        for dialog in &mut earlier {
+            drop_inherited(dialog, &inherited, &current_keys);
+        }
     }
     let mut joined: Option<Joined> = None;
     for dialog in &earlier {
@@ -169,6 +184,67 @@ pub fn join_prior_revisions(
     current.transcript_facts.history_joins = history_joins;
     merge_conversation_facts(current, earlier.iter().map(|dialog| &dialog.conversation));
     Ok(())
+}
+
+/// Whether two Capture bodies are states of one native file: their native
+/// paths, or any of their physical segments, share a key.
+pub fn same_native_file(adapter: &dyn Adapter, left: &CaptureMeta, right: &CaptureMeta) -> bool {
+    let keys = |meta: &CaptureMeta| -> HashSet<String> {
+        std::iter::once(meta.native_path.as_str())
+            .chain(meta.source_files.iter().map(|file| file.path.as_str()))
+            .map(|path| adapter.native_file_key(path))
+            .collect()
+    };
+    !keys(left).is_disjoint(&keys(right))
+}
+
+type OwnedKey = (&'static str, &'static str, String);
+
+fn owned_key(message: &Message) -> OwnedKey {
+    let (role, kind, text) = key(message);
+    (role, kind, text.to_string())
+}
+
+/// Every Message the parent's bodies hold: its Capture and its Prior
+/// Revisions, each read whole (replayed ancestors included).
+fn parent_dialog(adapter: &dyn Adapter, parent: &Capture) -> Result<HashSet<OwnedKey>> {
+    let mut keys = HashSet::new();
+    for body in std::iter::once(parent.clone()).chain(prior_revisions(parent)?) {
+        let dialog = adapter
+            .body_dialog(&body)
+            .with_context(|| format!("reading parent Dialog {}", body.body_path.display()))?;
+        keys.extend(dialog.messages.iter().map(owned_key));
+    }
+    Ok(keys)
+}
+
+/// Remove from an older body the Messages its parent holds and the current
+/// body does not; their Actions move to the next Message.
+fn drop_inherited(
+    dialog: &mut RevisionDialog,
+    inherited: &HashSet<OwnedKey>,
+    current: &HashSet<OwnedKey>,
+) {
+    let conversation = &mut dialog.conversation;
+    let mut kept = Vec::with_capacity(conversation.messages.len());
+    let mut withdrawn = Vec::with_capacity(conversation.messages.len());
+    let mut carried = 0u32;
+    for (index, mut message) in std::mem::take(&mut conversation.messages)
+        .into_iter()
+        .enumerate()
+    {
+        let key = owned_key(&message);
+        if inherited.contains(&key) && !current.contains(&key) {
+            carried += message.actions_before;
+            continue;
+        }
+        message.actions_before += std::mem::take(&mut carried);
+        withdrawn.push(dialog.withdrawn.get(index).copied().unwrap_or(false));
+        kept.push(message);
+    }
+    conversation.trailing_actions += carried;
+    conversation.messages = kept;
+    dialog.withdrawn = withdrawn;
 }
 
 /// Facts the newer body may have lost with its Cut: the earliest start,
@@ -558,5 +634,104 @@ mod tests {
         let mut resumed = dialog(&[(U, "q", 0), (U, "new", 5)], &[]);
         resumed.conversation.trailing_actions = 7;
         assert_eq!(Joined::start(&old).fold(&resumed).trailing_actions, 7);
+    }
+
+    fn meta(native_path: &str, segments: &[&str]) -> CaptureMeta {
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "source": "codex", "nativeId": "id", "host": "h",
+            "nativePath": native_path, "kind": "main", "sourceMtimeMs": 1,
+            "sourceSize": 1, "capturedAtMs": 1, "adapterVersion": 1,
+            "sourceFiles": segments.iter().map(|path| serde_json::json!(
+                {"path": path, "mtimeMs": 1, "size": 1})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_codex_rollout_keeps_its_identity_when_archived_or_compressed() {
+        let codex = crate::adapters::codex::CodexAdapter;
+        let live = meta("/home/u/.codex/sessions/2026/03/01/rollout-a.jsonl", &[]);
+        for same in [
+            "/home/u/.codex/archived_sessions/rollout-a.jsonl",
+            "/home/u/.codex/archived_sessions/rollout-a.jsonl.zst",
+            "/home/u/.codex/sessions/2026/03/01/rollout-a.jsonl.zst",
+        ] {
+            assert!(same_native_file(&codex, &live, &meta(same, &[])), "{same}");
+        }
+        for other in [
+            "/home/u/.codex/sessions/2026/03/01/rollout-b.jsonl",
+            "/home/v/.codex/archived_sessions/rollout-a.jsonl",
+        ] {
+            assert!(
+                !same_native_file(&codex, &live, &meta(other, &[])),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rollout_group_is_one_file_while_any_segment_is_shared() {
+        let codex = crate::adapters::codex::CodexAdapter;
+        let root = "/home/u/.codex/sessions/2026/03/01";
+        let one = format!("{root}/rollout-a.jsonl");
+        let two = format!("{root}/rollout-a_2.jsonl");
+        let grown = meta(&one, &[&one, &two]);
+        assert!(same_native_file(&codex, &grown, &meta(&one, &[])));
+        let archived_two = "/home/u/.codex/archived_sessions/rollout-a_2.jsonl.zst";
+        assert!(same_native_file(
+            &codex,
+            &grown,
+            &meta(archived_two, &[archived_two])
+        ));
+    }
+
+    #[test]
+    fn claude_copies_in_other_project_folders_are_other_files() {
+        let claude = crate::adapters::claude::ClaudeAdapter;
+        let here = meta("/home/u/.claude/projects/-a/s.jsonl", &[]);
+        assert!(!same_native_file(
+            &claude,
+            &here,
+            &meta("/home/u/.claude/projects/-b/s.jsonl", &[])
+        ));
+        assert!(same_native_file(&claude, &here, &here.clone()));
+    }
+
+    #[test]
+    fn dialog_the_parent_holds_is_never_restored() {
+        let mut old = dialog(
+            &[
+                (U, "parent q", 0),
+                (A, "parent a", 0),
+                (U, "own", 3),
+                (A, "done", 4),
+            ],
+            &[],
+        );
+        old.conversation.messages[2].actions_before = 1;
+        old.conversation.messages[1].actions_before = 2;
+        let parent: HashSet<OwnedKey> = [(U, "parent q"), (A, "parent a")]
+            .iter()
+            .map(|(role, text)| owned_key(&message(*role, text, 0)))
+            .collect();
+        drop_inherited(&mut old, &parent, &HashSet::new());
+        let texts: Vec<_> = old
+            .conversation
+            .messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(texts, ["own", "done"]);
+        assert_eq!(
+            old.conversation.messages[0].actions_before, 3,
+            "Actions kept"
+        );
+        assert_eq!(old.withdrawn, [false, false]);
+
+        // A Message the current body itself holds is the child's own.
+        let mut again = dialog(&[(U, "parent q", 0), (U, "own", 3)], &[]);
+        let current: HashSet<OwnedKey> = [owned_key(&message(U, "parent q", 0))].into();
+        drop_inherited(&mut again, &parent, &current);
+        assert_eq!(again.conversation.messages.len(), 2);
     }
 }

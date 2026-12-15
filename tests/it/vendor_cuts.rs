@@ -606,3 +606,291 @@ fn a_session_day_view_shows_the_join_in_the_day_the_session_resumed() {
     let join = second.find(JOIN).expect("join in the resumed day");
     assert!(join < second.find("Now add formatting.").unwrap());
 }
+
+// ---------------------------------------------------------------------------
+// A cut child must not inherit its parent's Dialog.
+
+fn item(timestamp: &str, role: &str, id: &str, text: &str) -> String {
+    let kind = if role == "user" {
+        "input_text"
+    } else {
+        "output_text"
+    };
+    line(
+        timestamp,
+        "response_item",
+        json!({"type": "message", "role": role, "id": id,
+               "content": [{"type": kind, "text": text}]}),
+    )
+}
+
+fn forked_parent_original() -> Vec<String> {
+    vec![
+        meta(PARENT_ID, json!({})),
+        item(&ts(1), "user", "p-u1", "Plan the release."),
+        item(&ts(2), "assistant", "p-a1", "Spawning a reviewer."),
+    ]
+}
+
+/// The parent rewritten by Codex: the same Dialog under new response ids.
+/// `restamp` makes the rewrite diverge, so the old body becomes a Prior
+/// Revision; without it the rewrite covers the old body and replaces it.
+fn forked_parent_rewrite(restamp: bool) -> Vec<String> {
+    let mut kept = vec![
+        item(&ts(1), "user", "p2-u1", "Plan the release."),
+        item(&ts(2), "assistant", "p2-a1", "Spawning a reviewer."),
+    ];
+    if restamp {
+        kept = restamped(&kept);
+    }
+    let mut lines = vec![meta(PARENT_ID, json!({"history_mode": "paginated"}))];
+    lines.extend(kept);
+    paginated(&lines)
+}
+
+/// A legacy forked child: it replays its parent's history (metadata and
+/// response items, stamped at the fork) before its own Dialog.
+fn forked_child_original() -> Vec<String> {
+    vec![
+        subagent_meta(json!({"forked_from_id": PARENT_ID})),
+        meta(PARENT_ID, json!({})),
+        item(START, "user", "p-u1", "Plan the release."),
+        item(START, "assistant", "p-a1", "Spawning a reviewer."),
+        item(&ts(3), "user", "c-u1", "Review the release notes."),
+        item(&ts(4), "assistant", "c-a1", "Notes look right."),
+    ]
+}
+
+/// The child rewritten to its own bounded context: no replay, restamped.
+fn forked_child_rewrite() -> Vec<String> {
+    let mut lines = vec![subagent_meta(
+        json!({"forked_from_id": PARENT_ID, "history_mode": "paginated"}),
+    )];
+    lines.extend(restamped(&[
+        item(&ts(3), "user", "c-u1", "Review the release notes."),
+        item(&ts(4), "assistant", "c-a1", "Notes look right."),
+    ]));
+    paginated(&lines)
+}
+
+fn assert_child_keeps_only_its_own_dialog(restamp_parent: bool) {
+    let mut store = Store::new();
+    let archive_dir = tempfile::tempdir().unwrap();
+    store.write(PARENT_ID, &forked_parent_original());
+    store.write(CHILD_ID, &forked_child_original());
+    pull_codex(store.path(), archive_dir.path());
+    let archive = Archive::open(archive_dir.path()).unwrap();
+    let own = ["Review the release notes.", "Notes look right."];
+    assert_eq!(texts(&session_dialog(&archive, CHILD_ID).0), own);
+
+    store.write(PARENT_ID, &forked_parent_rewrite(restamp_parent));
+    store.write(CHILD_ID, &forked_child_rewrite());
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_failed, 0);
+    assert_eq!(revisions(&archive, CHILD_ID), 1);
+    assert_eq!(
+        revisions(&archive, PARENT_ID),
+        usize::from(restamp_parent),
+        "fixture shape"
+    );
+    let (messages, joins, _) = session_dialog(&archive, CHILD_ID);
+    assert_eq!(texts(&messages), own, "no Dialog the parent holds");
+    assert!(joins.is_empty());
+
+    fs::remove_file(archive_dir.path().join("archive.db")).unwrap();
+    rebuild(&archive).unwrap();
+    assert_eq!(texts(&session_dialog(&archive, CHILD_ID).0), own);
+}
+
+#[test]
+fn a_cut_child_never_regains_dialog_replayed_from_a_rewritten_parent() {
+    // The child's old body replays response ids only the parent's Prior
+    // Revision still holds.
+    assert_child_keeps_only_its_own_dialog(true);
+}
+
+#[test]
+fn a_cut_child_never_regains_dialog_its_parent_holds_under_new_ids() {
+    // The parent's old ids are gone from the Archive altogether.
+    assert_child_keeps_only_its_own_dialog(false);
+}
+
+// ---------------------------------------------------------------------------
+// Only earlier states of the same native file are joined.
+
+#[test]
+fn a_cut_file_that_codex_archives_and_compresses_still_joins() {
+    let mut store = Store::new();
+    let archive_dir = tempfile::tempdir().unwrap();
+    store.write(CHILD_ID, &subagent_original());
+    pull_codex(store.path(), archive_dir.path());
+    store.write(CHILD_ID, &subagent_cut());
+    pull_codex(store.path(), archive_dir.path());
+    let archive = Archive::open(archive_dir.path()).unwrap();
+    assert_eq!(revisions(&archive, CHILD_ID), 1);
+
+    // Codex archives the thread and compresses the rollout: same bytes,
+    // another place and name.
+    let live = store.rollout(CHILD_ID);
+    let archived = store.path().join("archived_sessions").join(format!(
+        "{}.zst",
+        live.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(archived.parent().unwrap()).unwrap();
+    let modified = fs::metadata(&live).unwrap().modified().unwrap();
+    fs::write(
+        &archived,
+        zstd::stream::encode_all(fs::File::open(&live).unwrap(), 0).unwrap(),
+    )
+    .unwrap();
+    fs::File::options()
+        .append(true)
+        .open(&archived)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::remove_file(&live).unwrap();
+    let stats = pull_codex(store.path(), archive_dir.path());
+    assert_eq!(stats.sessions_failed, 0);
+    assert!(
+        sidecar_native_path(&archive, CHILD_ID).ends_with(".zst"),
+        "the Capture now records the archived file"
+    );
+
+    fs::remove_file(archive_dir.path().join("archive.db")).unwrap();
+    rebuild(&archive).unwrap();
+    assert_eq!(
+        texts(&session_dialog(&archive, CHILD_ID).0),
+        SUBAGENT_DIALOG,
+        "the moved file is still the file that was cut"
+    );
+}
+
+fn sidecar_native_path(archive: &Archive, id: &str) -> String {
+    let path = archive
+        .captures_dir()
+        .join(HOST)
+        .join("codex")
+        .join(format!("{id}.meta.json"));
+    let meta: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    meta["nativePath"].as_str().unwrap().to_string()
+}
+
+const CLAUDE_ID: &str = "0193bbbb-0000-4000-8000-000000000001";
+
+fn claude_line(uuid: &str, parent: Option<&str>, minute: u32, role: &str, text: &str) -> String {
+    let message = if role == "user" {
+        json!({"role": "user", "content": text})
+    } else {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    };
+    json!({
+        "type": role, "sessionId": CLAUDE_ID, "uuid": uuid, "parentUuid": parent,
+        "timestamp": ts(minute), "cwd": "/workspace/example", "message": message,
+    })
+    .to_string()
+}
+
+/// A seeded Session copied into `project` and continued there.
+fn write_claude_copy(store: &Path, project: &str, continuation: &str, mtime: u64) {
+    let dir = store.join(project);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{CLAUDE_ID}.jsonl"));
+    let lines = [
+        claude_line("u0", None, 1, "user", "Seed question."),
+        claude_line("a0", Some("u0"), 2, "assistant", "Seed answer."),
+        claude_line("u1", Some("a0"), 3, "user", continuation),
+        claude_line(
+            "a1",
+            Some("u1"),
+            4,
+            "assistant",
+            &format!("Done: {continuation}"),
+        ),
+    ];
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    fs::File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(mtime))
+        .unwrap();
+}
+
+fn claude_revisions(archive: &Archive) -> usize {
+    let dir = archive
+        .captures_dir()
+        .join(HOST)
+        .join("claude")
+        .join(format!("{CLAUDE_ID}.revisions"));
+    fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".revision.json")
+            })
+            .count()
+    })
+}
+
+#[test]
+fn copies_of_a_session_in_other_project_folders_are_never_joined() {
+    let store = tempfile::tempdir().unwrap();
+    let archive_dir = tempfile::tempdir().unwrap();
+    write_claude_copy(
+        store.path(),
+        "-workspace-b",
+        "Continue in b.",
+        1_780_000_100,
+    );
+    common::pull(store.path(), archive_dir.path());
+    let archive = Archive::open(archive_dir.path()).unwrap();
+
+    // Another copy appears that sorts first and wins the Native Copy
+    // election, then disappears again, back and forth.
+    let only_a = [
+        "Seed question.",
+        "Seed answer.",
+        "Continue in a.",
+        "Done: Continue in a.",
+    ];
+    let only_b = [
+        "Seed question.",
+        "Seed answer.",
+        "Continue in b.",
+        "Done: Continue in b.",
+    ];
+    for round in 0..3u64 {
+        write_claude_copy(
+            store.path(),
+            "-workspace-a",
+            "Continue in a.",
+            1_780_000_200 + round,
+        );
+        common::pull(store.path(), archive_dir.path());
+        assert_eq!(texts(&session_dialog(&archive, CLAUDE_ID).0), only_a);
+
+        fs::remove_dir_all(store.path().join("-workspace-a")).unwrap();
+        write_claude_copy(
+            store.path(),
+            "-workspace-b",
+            "Continue in b.",
+            1_780_000_300 + round,
+        );
+        common::pull(store.path(), archive_dir.path());
+        assert_eq!(texts(&session_dialog(&archive, CLAUDE_ID).0), only_b);
+    }
+    assert_eq!(
+        claude_revisions(&archive),
+        2,
+        "each distinct body is retained once"
+    );
+
+    fs::remove_file(archive_dir.path().join("archive.db")).unwrap();
+    rebuild(&archive).unwrap();
+    assert_eq!(texts(&session_dialog(&archive, CLAUDE_ID).0), only_b);
+}

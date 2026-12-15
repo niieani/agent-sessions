@@ -376,12 +376,34 @@ impl Adapter for CodexAdapter {
     /// A Prior Revision's Conversation, extracted like the Capture, with the
     /// Messages its own `thread_rolled_back` events withdrew: Codex drops
     /// those turns when it rewrites the file, and that drop is no Cut.
+    ///
+    /// The old body may replay its parent's Dialog under response ids only
+    /// the parent's own Prior Revisions still hold (Codex rewrote the parent
+    /// too), so it is gated against the parent's every retained body.
     fn revision_dialog(
         &self,
         capture: &Capture,
         direct_parent: Option<&Capture>,
     ) -> Result<Option<RevisionDialog>> {
-        extract_conversation(capture, direct_parent)
+        let parent_revisions = match direct_parent {
+            Some(parent) => super::revisions::prior_revisions(parent)?,
+            None => Vec::new(),
+        };
+        extract_gated(capture, direct_parent, &parent_revisions)
+    }
+
+    /// One rollout file, wherever Codex keeps it: moving it between
+    /// `sessions/YYYY/MM/DD/` and `archived_sessions/`, or compressing it,
+    /// keeps its identity.
+    fn native_file_key(&self, native_path: &str) -> String {
+        let plain = native_path.strip_suffix(".zst").unwrap_or(native_path);
+        let path = Path::new(plain);
+        match (codex_store_root(path), path.file_name()) {
+            (Some(root), Some(name)) => {
+                format!("{}\0{}", root.display(), name.to_string_lossy())
+            }
+            _ => plain.to_string(),
+        }
     }
 
     fn inspect(&self, capture: &Capture) -> Result<Value> {
@@ -693,6 +715,17 @@ fn extract_conversation(
     capture: &Capture,
     direct_parent: Option<&Capture>,
 ) -> Result<Option<RevisionDialog>> {
+    extract_gated(capture, direct_parent, &[])
+}
+
+/// Extract `capture`, recognising replayed parent Dialog by the response
+/// ids of `direct_parent` and of `parent_revisions` (its retained older
+/// bodies).
+fn extract_gated(
+    capture: &Capture,
+    direct_parent: Option<&Capture>,
+    parent_revisions: &[Capture],
+) -> Result<Option<RevisionDialog>> {
     let child = inspect_child(capture)?;
     if child.is_guardian || (child.is_subagent && child.subagent_parent.is_none()) {
         return Ok(None);
@@ -704,7 +737,13 @@ fn extract_conversation(
         let Some(parent) = direct_parent else {
             return Ok(None);
         };
-        let Some(ids) = dialog_item_ids(parent)? else {
+        let mut known = None::<HashSet<String>>;
+        for body in std::iter::once(parent).chain(parent_revisions) {
+            if let Some(ids) = dialog_item_ids(body)? {
+                known.get_or_insert_with(HashSet::new).extend(ids);
+            }
+        }
+        let Some(ids) = known else {
             return Ok(None);
         };
         Some(ids)

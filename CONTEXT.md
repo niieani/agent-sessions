@@ -45,7 +45,7 @@ An explicit `[pull] exclude-paths` working-path glob that prevents a native arch
 A same-Host native file sharing Source and native Session id with another file. Pull/Export elect the lexicographically smallest eligible absolute path before Bookmark filtering; Native Copy location is not Session identity.
 
 **Prior Revision**:
-A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. Never Enumerated as a Capture; Extract joins it with the current Capture so the Transcript keeps Dialog a Cut removed.
+A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. Never Enumerated as a Capture; when it is an earlier state of the same native file, Extract joins it with the current Capture so the Transcript keeps Dialog a Cut removed.
 _Avoid_: backup, old capture, history
 
 **Cut**:

@@ -513,6 +513,16 @@ pub trait Adapter {
         self.extract(capture)
     }
 
+    /// The identity of the native file at `native_path`: two Capture
+    /// bodies are states of one file exactly when a key matches. The
+    /// default ignores the `.zst` a vendor adds when it compresses a file.
+    fn native_file_key(&self, native_path: &str) -> String {
+        native_path
+            .strip_suffix(".zst")
+            .unwrap_or(native_path)
+            .to_string()
+    }
+
     /// The Conversation a retained Prior Revision of this Session holds,
     /// extracted like the current Capture, plus the Messages the body
     /// withdrew itself (a native rollback). Extract joins these with the
