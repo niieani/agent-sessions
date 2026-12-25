@@ -1,6 +1,34 @@
 //! Authoritative live v2 schema. Historical Capture decoding is separate.
 use super::*;
 
+/// Who a table's rows belong to, which decides what a change to one may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowRole {
+    /// Rows of this Thread for good. Only these advance the ordering clock.
+    ThreadOwned,
+    /// Rows several Threads select (Project facts, context transfers). A
+    /// change recaptures the Thread but never orders its revisions.
+    Shared,
+    /// Rows of a provider process that T3 hands from Thread to Thread.
+    /// Captured as evidence; a change alone is not a change to the Thread.
+    Process,
+}
+
+pub(super) fn row_role(table: &str) -> Option<RowRole> {
+    match table {
+        "projection_projects"
+        | "orchestration_events"
+        | "orchestration_v2_projection_context_transfers" => Some(RowRole::Shared),
+        "orchestration_v2_projection_provider_sessions"
+        | "orchestration_v2_projection_provider_session_bindings" => Some(RowRole::Process),
+        "orchestration_v2_legacy_imports" | "orchestration_v2_events" => Some(RowRole::ThreadOwned),
+        _ => THREAD_TABLES
+            .iter()
+            .any(|(owned, _, _)| *owned == table)
+            .then_some(RowRole::ThreadOwned),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct RowQuery<'a> {
     pub table: &'static str,

@@ -3,15 +3,39 @@
 //! then Dialog coverage for a changed append-oriented body).
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use super::metadata::{merge_capture_metadata, t3_attachment_body_is_richer};
 use crate::adapters::revision_check_for_adapter;
+use crate::adapters::t3;
 use crate::adapters::{
     CaptureMeta, CaptureOutcome, RevisionCheck, commit_staged, tmp_sibling, write_capture_meta,
 };
+
+/// An incoming body streamed next to its Capture, removed again unless
+/// [`commit_staged`] renames it into place.
+struct StagedBody(PathBuf);
+
+impl StagedBody {
+    fn write<R: Read>(body: &mut R, body_path: &Path) -> Result<Self> {
+        let staged = Self(tmp_sibling(body_path));
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(&staged.0)
+                .with_context(|| format!("creating capture {}", staged.0.display()))?,
+        );
+        std::io::copy(body, &mut out)?;
+        out.flush()?;
+        Ok(staged)
+    }
+}
+
+impl Drop for StagedBody {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// Settle `body` (the unit's tar entry, consumed either way) and return what
 /// happened to the Capture at `body_path`/`meta_path`. A retained body still
@@ -37,11 +61,26 @@ pub(super) fn settle_unit<R: Read>(
     {
         return Ok(outcome);
     }
+    // A T3 sidecar from before the Thread clock is compared by the rows of its
+    // body, so that body must be on disk before the check.
+    let mut staged = None;
+    let mut comparable = None;
+    if let Some(existing) = existing
+        && t3::needs_thread_clock(existing, incoming)
+    {
+        let file = StagedBody::write(body, body_path)?;
+        comparable = Some(t3::comparable_pair(existing, body_path, incoming, &file.0)?);
+        staged = Some(file);
+    }
+    let ordered = comparable.as_ref().map(|(existing, _)| existing);
+    let revision = comparable
+        .as_ref()
+        .map_or(incoming, |(_, incoming)| incoming);
     let check = existing.map(|existing| {
         match revision_check_for_adapter(
-            existing,
-            incoming.source_mtime_ms,
-            incoming.source_size,
+            ordered.unwrap_or(existing),
+            revision.source_mtime_ms,
+            revision.source_size,
             incoming.adapter_version,
         ) {
             RevisionCheck::Unchanged
@@ -81,15 +120,11 @@ pub(super) fn settle_unit<R: Read>(
             // Same commit order as local capture: body first (temp +
             // rename), sidecar second — a sidecar always describes the body
             // next to it.
-            let staged = tmp_sibling(body_path);
-            let mut out = std::io::BufWriter::new(
-                std::fs::File::create(&staged)
-                    .with_context(|| format!("creating capture {}", staged.display()))?,
-            );
-            std::io::copy(body, &mut out)?;
-            out.flush()?;
-            drop(out);
-            match commit_staged(existing, &staged, body_path, meta_path, incoming.clone())? {
+            let staged = match staged {
+                Some(staged) => staged,
+                None => StagedBody::write(body, body_path)?,
+            };
+            match commit_staged(existing, &staged.0, body_path, meta_path, incoming.clone())? {
                 Some(capture) => Ok(capture.outcome),
                 None => {
                     tracing::warn!(
