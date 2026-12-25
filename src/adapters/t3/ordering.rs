@@ -59,30 +59,52 @@ pub(super) fn captured_row_clock(row: &Value) -> i64 {
         .unwrap_or(0)
 }
 
-/// The Thread clock of a captured body. Streams: one row in memory at a time.
-fn body_clock(body: &Path) -> Result<i64> {
-    let read = || -> Result<i64> {
-        let decoder = zstd::stream::read::Decoder::new(std::fs::File::open(body)?)?;
-        let mut clock = 0;
-        for line in BufReader::new(decoder).lines() {
-            clock = clock.max(captured_row_clock(&serde_json::from_str(&line?)?));
+/// What a captured body says about its Thread's place in time.
+#[derive(Default)]
+struct BodyClock {
+    clock: i64,
+    deleted_at: Option<String>,
+}
+
+/// Streams: one row in memory at a time.
+fn body_clock(body: &Path) -> Result<BodyClock> {
+    let mut found = BodyClock::default();
+    history::for_each_record(body, |row| {
+        found.clock = found.clock.max(captured_row_clock(&row));
+        if let Some(deleted_at) = history::row_deleted_at(&row) {
+            found.deleted_at = deleted_at;
         }
-        Ok(clock)
-    };
-    read().with_context(|| format!("reading the T3 Thread clock of {}", body.display()))
+        Ok(true)
+    })?;
+    Ok(found)
 }
 
 /// `existing` with a revision comparable to `incoming_clock`, a Thread clock.
 /// The body is read only when the recorded revision alone would refuse the
 /// incoming one: the Thread clock is never later than the mixed one.
+///
+/// After a deletion the clock may fall without a rollback: T3 purges the rows
+/// that carried the latest time. Two bodies of one deletion are therefore
+/// never ordered by it; settlement keeps whichever body is replaced.
 pub(super) fn comparable_existing(
     existing: &CaptureMeta,
     body: &Path,
     incoming_clock: i64,
+    incoming_deleted_at: Option<&str>,
 ) -> Result<CaptureMeta> {
     let mut comparable = existing.clone();
-    if has_mixed_clock(existing) && incoming_clock < existing.source_mtime_ms {
-        comparable.source_mtime_ms = body_clock(body)?;
+    if existing.adapter_version < V2_ADAPTER_VERSION || incoming_clock >= existing.source_mtime_ms {
+        return Ok(comparable);
+    }
+    let same_deletion_possible = incoming_deleted_at.is_some();
+    if has_mixed_clock(existing) || same_deletion_possible {
+        let held = body_clock(body)?;
+        if has_mixed_clock(existing) {
+            comparable.source_mtime_ms = held.clock;
+        }
+        if same_deletion_possible && held.deleted_at.as_deref() == incoming_deleted_at {
+            comparable.source_mtime_ms = comparable.source_mtime_ms.min(incoming_clock);
+        }
     }
     Ok(comparable)
 }
@@ -95,7 +117,10 @@ pub(crate) fn needs_thread_clock(existing: &CaptureMeta, incoming: &CaptureMeta)
         && existing.source == SOURCE
         && existing.adapter_version >= V2_ADAPTER_VERSION
         && incoming.adapter_version >= V2_ADAPTER_VERSION
-        && (has_mixed_clock(existing) || has_mixed_clock(incoming))
+        && (has_mixed_clock(existing)
+            || has_mixed_clock(incoming)
+            // A real rollback, or a purge: only the bodies can tell.
+            || incoming.source_mtime_ms < existing.source_mtime_ms)
 }
 
 /// Both sidecars of a Bundle settlement with comparable revisions, whichever
@@ -108,11 +133,20 @@ pub(crate) fn comparable_pair(
     incoming_body: &Path,
 ) -> Result<(CaptureMeta, CaptureMeta)> {
     let mut incoming_comparable = incoming.clone();
-    if has_mixed_clock(incoming) {
-        incoming_comparable.source_mtime_ms = body_clock(incoming_body)?;
+    let mut deleted_at = None;
+    if has_mixed_clock(incoming) || incoming.source_mtime_ms < existing.source_mtime_ms {
+        let found = body_clock(incoming_body)?;
+        deleted_at = found.deleted_at;
+        if has_mixed_clock(incoming) {
+            incoming_comparable.source_mtime_ms = found.clock;
+        }
     }
-    let existing_comparable =
-        comparable_existing(existing, existing_body, incoming_comparable.source_mtime_ms)?;
+    let existing_comparable = comparable_existing(
+        existing,
+        existing_body,
+        incoming_comparable.source_mtime_ms,
+        deleted_at.as_deref(),
+    )?;
     // At the same Thread clock an older exporter's discriminator differs only
     // because it also covers process rows. That is no reason to replace a
     // Capture that is already on the Thread clock.

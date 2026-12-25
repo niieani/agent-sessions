@@ -33,6 +33,7 @@ use crate::timefmt::parse_iso_ms;
 
 mod attachments;
 mod extract;
+mod history;
 mod legacy;
 mod ordering;
 mod schema;
@@ -40,6 +41,7 @@ use super::commit_staged;
 use super::supersede::revision_check_for_adapter;
 use attachments::*;
 pub use extract::extract_projection;
+pub(crate) use history::loses_history;
 use ordering::is_revision_column;
 pub(crate) use ordering::{comparable_pair, needs_thread_clock};
 use schema::{RowQuery, RowRole, row_queries, row_role, validate_schema};
@@ -336,11 +338,11 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
     let mut conn = open_t3(&session.path)?;
     let tx = conn.transaction()?;
     validate_schema(&tx)?;
-    let project_id: String = tx
+    let (project_id, deleted_at): (String, Option<String>) = tx
         .query_row(
-            "SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?1",
+            "SELECT project_id, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id=?1",
             [&session.native_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .with_context(|| format!("reading T3 Thread {}", session.native_id))?;
     let ThreadRevision {
@@ -365,7 +367,8 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
     let (body_path, meta_path) = (paths.body, paths.meta);
     let existing = read_meta(&meta_path).filter(|_| body_path.is_file());
     if let Some(existing) = existing.as_ref() {
-        let comparable = ordering::comparable_existing(existing, &body_path, revision)?;
+        let comparable =
+            ordering::comparable_existing(existing, &body_path, revision, deleted_at.as_deref())?;
         match revision_check_for_adapter(&comparable, revision, discriminator, ADAPTER_VERSION) {
             RevisionCheck::Unchanged
                 if existing.adapter_version == ADAPTER_VERSION
