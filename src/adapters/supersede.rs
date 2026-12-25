@@ -105,9 +105,13 @@ pub enum BodySettlement {
 /// never a silent size-based fallback.
 pub fn settle_changed_body(existing: &Capture, incoming: &Capture) -> Result<BodySettlement> {
     if capture_ordering(&existing.meta.source) == CaptureOrdering::LogicalRevisionFirst {
+        // A body that reaches here at a lower recorded revision was accepted
+        // on a recomputed T3 Thread clock. Keep what it replaces.
+        let restated = incoming.meta.source_mtime_ms < existing.meta.source_mtime_ms;
         return Ok(
-            if storage_generation(&incoming.meta.source, incoming.meta.adapter_version)
-                > storage_generation(&existing.meta.source, existing.meta.adapter_version)
+            if restated
+                || storage_generation(&incoming.meta.source, incoming.meta.adapter_version)
+                    > storage_generation(&existing.meta.source, existing.meta.adapter_version)
             {
                 BodySettlement::Revise
             } else {

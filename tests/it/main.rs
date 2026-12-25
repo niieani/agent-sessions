@@ -99,6 +99,7 @@ mod source_isolation;
 mod store_retention;
 mod t3_capture;
 mod t3_dialog_golden;
+mod t3_ordering;
 mod t3_thread_link;
 mod t3_v2;
 mod unicode_view_paths;

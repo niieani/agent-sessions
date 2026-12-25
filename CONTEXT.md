@@ -44,6 +44,10 @@ An explicit `[pull] exclude-paths` working-path glob that prevents a native arch
 **Native Copy**:
 A same-Host native file sharing Source and native Session id with another file. Pull/Export elect the lexicographically smallest eligible absolute path before Bookmark filtering; Native Copy location is not Session identity.
 
+**Thread clock**:
+The latest timestamp among the rows that belong to one Orchestrator Thread for good. It alone orders revisions of a T3 Capture; rows T3 shares or moves between Threads do not count.
+_Avoid_: mtime, last activity
+
 **Prior Revision**:
 A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. It is preserved evidence only: never Enumerated, Extracted, or rebuilt.
 _Avoid_: backup, old capture, history

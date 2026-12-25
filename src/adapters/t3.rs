@@ -34,19 +34,22 @@ use crate::timefmt::parse_iso_ms;
 mod attachments;
 mod extract;
 mod legacy;
+mod ordering;
 mod schema;
 use super::commit_staged;
 use super::supersede::revision_check_for_adapter;
 use attachments::*;
 pub use extract::extract_projection;
-use schema::{RowQuery, row_queries, validate_schema};
+use ordering::is_revision_column;
+pub(crate) use ordering::{comparable_pair, needs_thread_clock};
+use schema::{RowQuery, RowRole, row_queries, row_role, validate_schema};
 #[cfg(test)]
 mod tests;
 
 pub const SOURCE: &str = "t3";
 /// Fixed boundary: revisions before this belong to the abandoned v1 Store.
 pub(crate) const V2_ADAPTER_VERSION: u32 = 3;
-pub const ADAPTER_VERSION: u32 = 5;
+pub const ADAPTER_VERSION: u32 = 6;
 pub const STORE_PATH: &str = "userdata/statev2.sqlite";
 const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -102,14 +105,25 @@ impl Adapter for T3Adapter {
         }
         let mut refs = Vec::new();
         for (thread_id, project_id) in identities {
-            let (revision, mut discriminator) = metadata_revision(&tx, &thread_id, &project_id)?;
+            let ThreadRevision {
+                clock: revision,
+                changed_at,
+                mut discriminator,
+            } = metadata_revision(&tx, &thread_id, &project_id)?;
             hash_attachment_metadata(
                 &tx,
                 &thread_id,
                 &store_root.join("userdata/attachments"),
                 &mut discriminator,
             )?;
-            if !gate.skips(&thread_id, revision, discriminator, None, None)
+            // A stateless Host holds no discriminator to compare, so a changed
+            // shared row must reach past the Bookmark by its own timestamp.
+            let gate_revision = if gate.trusts_bookmark() {
+                changed_at
+            } else {
+                revision
+            };
+            if !gate.skips(&thread_id, gate_revision, discriminator, None, None)
                 || gate.requires_adapter_refresh(&thread_id, ADAPTER_VERSION)
             {
                 refs.push(SessionRef {
@@ -183,10 +197,28 @@ fn open_t3(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn metadata_revision(conn: &Connection, thread_id: &str, project_id: &str) -> Result<(i64, u64)> {
-    let mut revision = 0;
+/// One Thread's native revision, read from its rows ([`RowRole`]).
+struct ThreadRevision {
+    /// Latest timestamp of the Thread's own rows: the only ordering evidence.
+    clock: i64,
+    /// Latest timestamp of every row the discriminator covers.
+    changed_at: i64,
+    discriminator: u64,
+}
+
+fn metadata_revision(
+    conn: &Connection,
+    thread_id: &str,
+    project_id: &str,
+) -> Result<ThreadRevision> {
+    let mut clock = 0;
+    let mut changed_at = 0;
     let mut hash = FNV_OFFSET_BASIS;
     for query in row_queries(thread_id, project_id) {
+        let role = row_role(query.table).context("T3 Capture table has no role")?;
+        if role == RowRole::Process {
+            continue;
+        }
         hash_bytes(&mut hash, query.table.as_bytes());
         let columns = table_columns(conn, query.table)?;
         for column in &columns {
@@ -224,27 +256,36 @@ fn metadata_revision(conn: &Connection, thread_id: &str, project_id: &str) -> Re
             let row_hash = row.get::<_, i64>(0)? as u64;
             hash_bytes(&mut hash, &row_hash.to_le_bytes());
             for index in 0..revision_columns.len() {
-                revision = revision.max(revision_ms(row.get_ref(index + 1)?));
+                let timestamp = revision_ms(row.get_ref(index + 1)?);
+                changed_at = changed_at.max(timestamp);
+                if role == RowRole::ThreadOwned {
+                    clock = clock.max(timestamp);
+                }
             }
         }
     }
-    Ok((revision, hash & i64::MAX as u64))
-}
-
-fn is_revision_column(column: &str) -> bool {
-    column.ends_with("_at") || matches!(column, "occurred_at" | "last_seen_at")
+    Ok(ThreadRevision {
+        clock,
+        changed_at,
+        discriminator: hash & i64::MAX as u64,
+    })
 }
 
 fn revision_ms(value: ValueRef<'_>) -> i64 {
     match value {
         ValueRef::Integer(value) => value,
         ValueRef::Real(value) if value.is_finite() => value as i64,
-        ValueRef::Text(value) => std::str::from_utf8(value)
-            .ok()
-            .and_then(|value| value.parse().ok().or_else(|| parse_iso_ms(value).ok()))
-            .unwrap_or(0),
+        ValueRef::Text(value) => std::str::from_utf8(value).map_or(0, text_revision_ms),
         _ => 0,
     }
+}
+
+fn text_revision_ms(value: &str) -> i64 {
+    value
+        .parse()
+        .ok()
+        .or_else(|| parse_iso_ms(value).ok())
+        .unwrap_or(0)
 }
 
 #[derive(Serialize)]
@@ -302,7 +343,11 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
             |row| row.get(0),
         )
         .with_context(|| format!("reading T3 Thread {}", session.native_id))?;
-    let (revision, mut discriminator) = metadata_revision(&tx, &session.native_id, &project_id)?;
+    let ThreadRevision {
+        clock: revision,
+        mut discriminator,
+        ..
+    } = metadata_revision(&tx, &session.native_id, &project_id)?;
     let attachment_root = session
         .path
         .parent()
@@ -320,7 +365,8 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
     let (body_path, meta_path) = (paths.body, paths.meta);
     let existing = read_meta(&meta_path).filter(|_| body_path.is_file());
     if let Some(existing) = existing.as_ref() {
-        match revision_check_for_adapter(existing, revision, discriminator, ADAPTER_VERSION) {
+        let comparable = ordering::comparable_existing(existing, &body_path, revision)?;
+        match revision_check_for_adapter(&comparable, revision, discriminator, ADAPTER_VERSION) {
             RevisionCheck::Unchanged
                 if existing.adapter_version == ADAPTER_VERSION
                     && !has_retryable_attachment(existing) =>
@@ -337,7 +383,7 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
             RevisionCheck::Stale => bail!(
                 "T3 Thread {} logical revision moved backwards from {} to {}",
                 session.native_id,
-                existing.source_mtime_ms,
+                comparable.source_mtime_ms,
                 revision
             ),
             RevisionCheck::Changed => {}
@@ -358,6 +404,8 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
     }
     let mut output = encoder.finish()?;
     output.flush()?;
+    let mut native_meta = json!({"storageSchema": 2, "projectId": project_id, "storePath": session.path, "attachments": attachments});
+    ordering::mark_thread_clock(&mut native_meta);
     let meta = CaptureMeta {
         repository_resolution: existing
             .as_ref()
@@ -378,9 +426,7 @@ fn capture_thread(session: &SessionRef, captures_dir: &Path, host: &str) -> Resu
         adapter_version: ADAPTER_VERSION,
         superseded_native_ids: Vec::new(),
         needs_retry: false,
-        native_meta: Some(
-            json!({"storageSchema": 2, "projectId": project_id, "storePath": session.path, "attachments": attachments}),
-        ),
+        native_meta: Some(native_meta),
         native_birth_time_ms: None,
         goal_attachments: Vec::new(),
     };

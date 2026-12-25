@@ -16,10 +16,17 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     let mut activities = Vec::new();
     let mut checkpoint_count = 0_u32;
     let mut v2_checkpoint_count = None;
+    // Projection election compares Hosts by the Thread clock, which a Capture
+    // from before that clock records only in its rows.
+    let mixed_clock = ordering::has_mixed_clock(&capture.meta);
+    let mut thread_clock = 0;
     for line in BufReader::new(decoder).lines() {
         let value: Value = serde_json::from_str(&line?)?;
         if value["record"] != "row" {
             continue;
+        }
+        if mixed_clock {
+            thread_clock = thread_clock.max(ordering::captured_row_clock(&value));
         }
         let table = value["table"].as_str().context("T3 row lacks table")?;
         if table == "orchestration_v2_projection_threads" {
@@ -102,7 +109,11 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
         native_id: capture.meta.native_id.clone(),
         host: capture.meta.host.clone(),
         native_path: capture.meta.native_path.clone(),
-        logical_revision_ms: capture.meta.source_mtime_ms,
+        logical_revision_ms: if mixed_clock {
+            thread_clock
+        } else {
+            capture.meta.source_mtime_ms
+        },
         discriminator: capture.meta.source_size,
         adapter_version: capture.meta.adapter_version,
         title: text(&thread, "title"),
