@@ -2,8 +2,6 @@ use super::*;
 
 pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     ensure!(capture.meta.source == SOURCE, "not a T3 Capture");
-    let file = std::fs::File::open(&capture.body_path)?;
-    let decoder = zstd::stream::read::Decoder::new(file)?;
     let mut project = None;
     let mut repository_urls = std::collections::BTreeSet::new();
     let mut thread = None;
@@ -11,7 +9,6 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     let mut imported = false;
     let mut v2 = V2Facts::default();
     let mut messages = Vec::new();
-    let mut message_runs = Vec::new();
     let mut turns = Vec::new();
     let mut activities = Vec::new();
     let mut checkpoint_count = 0_u32;
@@ -20,67 +17,107 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
     // from before that clock records only in its rows.
     let mixed_clock = ordering::has_mixed_clock(&capture.meta);
     let mut thread_clock = 0;
-    for line in BufReader::new(decoder).lines() {
-        let value: Value = serde_json::from_str(&line?)?;
-        if value["record"] != "row" {
-            continue;
-        }
-        if mixed_clock {
-            thread_clock = thread_clock.max(ordering::captured_row_clock(&value));
-        }
-        let table = value["table"].as_str().context("T3 row lacks table")?;
-        if table == "orchestration_v2_projection_threads" {
-            v2_checkpoint_count = Some(0_u32);
-        }
-        if table == "orchestration_v2_projection_checkpoints" {
-            v2_checkpoint_count = Some(v2_checkpoint_count.unwrap_or(0).saturating_add(1));
-        }
-        if table == "orchestration_v2_legacy_imports" {
-            imported = true;
-        }
-        let mut columns = captured_column_map(&value)?;
-        if matches!(table, "projection_projects" | "orchestration_events") {
-            collect_repository_urls(&columns, &mut repository_urls);
-        }
-        let table = decode_v2_row(table, &mut columns, &mut v2)?;
-        match table {
-            "projection_projects" => project = Some(columns),
-            "projection_threads" => thread = Some(columns),
-            "provider_session_runtime" => runtime = Some(columns),
-            "projection_thread_messages" => {
-                message_runs.push(text(&columns, "run_id"));
-                messages.push(OrchestratorMessage {
-                    role: text(&columns, "role").unwrap_or_default(),
-                    text: text(&columns, "text").unwrap_or_default(),
-                    timestamp_ms: timestamp(&columns, "created_at"),
-                    run_ordinal: None,
-                });
+    // A purged Thread is read through the bodies its purge emptied. The newest
+    // body holding a row states it.
+    let purged = history::before_purge(capture)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut title = None;
+    let bodies = std::iter::once(capture).chain(&purged);
+    for (index, body) in bodies.enumerate() {
+        history::for_each_record(&body.body_path, |value| {
+            if value["record"] != "row" {
+                return Ok(true);
             }
-            "projection_turns" => turns.push(OrchestratorTurn {
-                native_id: text(&columns, "turn_id")
-                    .or_else(|| scalar_string(&columns, "row_id"))
-                    .unwrap_or_default(),
-                state: text(&columns, "state"),
-                checkpoint_id: text(&columns, "checkpoint_ref"),
-                payload_json: Some(serde_json::to_string(&columns)?),
-            }),
-            "projection_thread_activities" => activities.push(OrchestratorActivity {
-                native_id: text(&columns, "activity_id").unwrap_or_default(),
-                kind: text(&columns, "kind"),
-                payload_json: text(&columns, "payload_json"),
-            }),
-            "checkpoint_diff_blobs" => checkpoint_count = checkpoint_count.saturating_add(1),
-            _ => {}
-        }
+            if !purged.is_empty() && !seen.insert(history::row_key(&value)) {
+                if title.is_none() && history::row_deleted_at(&value).is_some() {
+                    title = title_before_purge(&captured_column_map(&value)?);
+                }
+                return Ok(true);
+            }
+            if mixed_clock && index == 0 {
+                thread_clock = thread_clock.max(ordering::captured_row_clock(&value));
+            }
+            let table = value["table"].as_str().context("T3 row lacks table")?;
+            if table == "orchestration_v2_projection_threads" {
+                v2_checkpoint_count = Some(0_u32);
+            }
+            if table == "orchestration_v2_projection_checkpoints" {
+                v2_checkpoint_count = Some(v2_checkpoint_count.unwrap_or(0).saturating_add(1));
+            }
+            if table == "orchestration_v2_legacy_imports" {
+                imported = true;
+            }
+            let mut columns = captured_column_map(&value)?;
+            if matches!(table, "projection_projects" | "orchestration_events") {
+                collect_repository_urls(&columns, &mut repository_urls);
+            }
+            let table = decode_v2_row(table, &mut columns, &mut v2)?;
+            match table {
+                "projection_projects" => project = Some(columns),
+                "projection_threads" => {
+                    if !purged.is_empty() {
+                        title = title_before_purge(&columns);
+                    }
+                    thread = Some(columns);
+                }
+                "provider_session_runtime" => runtime = Some(columns),
+                "projection_thread_messages" => {
+                    let order = (
+                        scalar_string(&columns, "created_at"),
+                        text(&columns, "message_id"),
+                    );
+                    let message = OrchestratorMessage {
+                        role: text(&columns, "role").unwrap_or_default(),
+                        text: text(&columns, "text").unwrap_or_default(),
+                        timestamp_ms: timestamp(&columns, "created_at"),
+                        run_ordinal: None,
+                    };
+                    messages.push((order, text(&columns, "run_id"), message));
+                }
+                "projection_turns" => turns.push((
+                    native_order(&columns, "run_id"),
+                    OrchestratorTurn {
+                        native_id: text(&columns, "turn_id")
+                            .or_else(|| scalar_string(&columns, "row_id"))
+                            .unwrap_or_default(),
+                        state: text(&columns, "state"),
+                        checkpoint_id: text(&columns, "checkpoint_ref"),
+                        payload_json: Some(serde_json::to_string(&columns)?),
+                    },
+                )),
+                "projection_thread_activities" => activities.push((
+                    native_order(&columns, "activity_id"),
+                    OrchestratorActivity {
+                        native_id: text(&columns, "activity_id").unwrap_or_default(),
+                        kind: text(&columns, "kind"),
+                        payload_json: text(&columns, "payload_json"),
+                    },
+                )),
+                "checkpoint_diff_blobs" => checkpoint_count = checkpoint_count.saturating_add(1),
+                _ => {}
+            }
+            Ok(true)
+        })?;
+    }
+    if !purged.is_empty() {
+        // Restore the order one body captures its rows in.
+        messages.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+        turns.sort_by(|(left, _), (right, _)| left.cmp(right));
+        activities.sort_by(|(left, _), (right, _)| left.cmp(right));
+        v2.links.sort_by(|(left, ..), (right, ..)| left.cmp(right));
     }
     let project = project.context("T3 Capture lacks Project projection")?;
     let thread = thread.context("T3 Capture lacks Thread projection")?;
-    for (message, run) in messages.iter_mut().zip(&message_runs) {
-        message.run_ordinal = run
-            .as_ref()
-            .and_then(|run| v2.run_ordinals.get(run))
-            .copied();
-    }
+    let mut messages: Vec<OrchestratorMessage> = messages
+        .into_iter()
+        .map(|(_, run, mut message)| {
+            message.run_ordinal = run
+                .as_ref()
+                .and_then(|run| v2.run_ordinals.get(run))
+                .copied();
+            message
+        })
+        .collect();
     let mut link_facts = if v2.links.is_empty() {
         runtime.as_ref().map(link_fact).into_iter().collect()
     } else {
@@ -116,7 +153,7 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
         },
         discriminator: capture.meta.source_size,
         adapter_version: capture.meta.adapter_version,
-        title: text(&thread, "title"),
+        title: title.or_else(|| text(&thread, "title")),
         project_id: text(&project, "project_id"),
         project_title: text(&project, "title"),
         workspace_root: text(&project, "workspace_root"),
@@ -144,9 +181,23 @@ pub fn extract_projection(capture: &Capture) -> Result<OrchestratorProjection> {
         checkpoint_count: v2_checkpoint_count.unwrap_or(checkpoint_count),
         link_facts,
         messages,
-        turns,
-        activities,
+        turns: turns.into_iter().map(|(_, turn)| turn).collect(),
+        activities: activities
+            .into_iter()
+            .map(|(_, activity)| activity)
+            .collect(),
     })
+}
+
+/// A Thread row's title, unless T3's purge has replaced it.
+fn title_before_purge(thread: &BTreeMap<String, Value>) -> Option<String> {
+    text(thread, "title").filter(|title| title != history::PURGED_TITLE)
+}
+
+/// Runs and turn items by ordinal, then Subagents, which have none.
+fn native_order(columns: &BTreeMap<String, Value>, id: &str) -> (i64, Option<String>) {
+    let ordinal = columns.get("ordinal").and_then(Value::as_i64);
+    (ordinal.unwrap_or(i64::MAX), text(columns, id))
 }
 
 fn captured_column_map(row: &Value) -> Result<BTreeMap<String, Value>> {

@@ -48,8 +48,12 @@ A same-Host native file sharing Source and native Session id with another file. 
 The latest timestamp among the rows that belong to one Orchestrator Thread for good. It alone orders revisions of a T3 Capture; rows T3 shares or moves between Threads do not count.
 _Avoid_: mtime, last activity
 
+**Purge**:
+T3's removal of a deleted Orchestrator Thread's content while its Thread row stays. Expected vendor behaviour, not a failure: the Archive keeps what it holds. A change to a live Thread is never a Purge.
+_Avoid_: rollback, truncation, cleanup
+
 **Prior Revision**:
-A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. It is preserved evidence only: never Enumerated, Extracted, or rebuilt.
+A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. It is preserved evidence: never Enumerated, and never a Capture of its own. Extract reads it only for a T3 Thread that T3 purged or imported from its legacy Store.
 _Avoid_: backup, old capture, history
 
 **Extract**:

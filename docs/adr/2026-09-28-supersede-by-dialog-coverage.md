@@ -17,7 +17,7 @@ The Dialog view is an Adapter method (`body_dialog`) that reads one body without
 
 A Prior Revision lives next to its Capture, at `<native-id>.revisions/<captured-at-ms>.<ext>.zst`, with its original Provenance sidecar stored verbatim as `<captured-at-ms>.revision.json`. The body is hard-linked before the new body is renamed over the Capture, so the current Capture is never missing during the commit. The `.revision.json` suffix keeps revisions out of every sidecar walk: Enumerate, rebuild, and Capture lookup see only current Captures.
 
-Logical SQLite Sources (Cursor and T3) keep their revision-first order: a lower logical revision is refused and a newer one supersedes even when it is smaller. Their Capture is a projection of database rows at a logical revision the Store itself orders, and a newer revision may legitimately hold less after a native revert or deletion. Dialog comparison would refuse those legitimate states. For T3 it would also be the wrong unit, because an Orchestrator Thread extracts to Orchestrator facts rather than a Conversation.
+Logical SQLite Sources (Cursor and T3) keep their revision-first order: a lower logical revision is refused and a newer one supersedes even when it is smaller. Their Capture is a projection of database rows at a logical revision the Store itself orders, and a newer revision may legitimately hold less after a native revert or deletion. Dialog comparison would refuse those legitimate states. For T3 it would also be the wrong unit, because an Orchestrator Thread extracts to Orchestrator facts rather than a Conversation. T3 instead compares rows, and keeps a body whose content would be lost ([ADR](2026-10-08-t3-orchestration-v2-authority.md)).
 
 ## Considered Options
 
@@ -32,7 +32,7 @@ Logical SQLite Sources (Cursor and T3) keep their revision-first order: a lower 
 - A changed append-oriented Session costs two streamed Extract passes during Capture settlement: one of the Capture and one of the staged body.
 - Local pull now counts a refusal as a failed Session, as Bundle ingest already did. A truly truncated native file therefore keeps its Source's Bookmark from advancing and is reported on every run until the file grows back past the Capture.
 - Pull output reports `revised` and `refused` counts for each Source. `revised` is included in `changed`; `refused` is included in `failed`.
-- Retained Prior Revisions are durable preserved evidence. `rebuild` does not read them and they are never Extracted.
+- Retained Prior Revisions are durable preserved evidence. They are never Captures of their own. Only T3 extraction reads them, for purged and imported Threads.
 - Cross-Host Projection election still prefers the larger body for append-oriented Sources. It chooses between Hosts and not between revisions of one Capture, so it is unchanged.
 
 Contract: [SPEC](../../SPEC.md) (Ingest, Bundle, Resilience).

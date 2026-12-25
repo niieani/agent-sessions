@@ -6,8 +6,8 @@
 //!   `<native-id>.meta.json` Provenance sidecar — the only source of truth
 //!   (ADR-0001). Native ids may contain `/` (Claude subagents); the segments
 //!   become subdirectories. A diverged supersede keeps the replaced body as
-//!   a Prior Revision under `<native-id>.revisions/` — preserved, never
-//!   rebuilt.
+//!   a Prior Revision under `<native-id>.revisions/` — preserved, never a
+//!   Capture of its own.
 //! - `archive.db` — Conversations, indexes, Bookmarks; always fully
 //!   regenerable from Captures, Digests, and Project Assignment files.
 //! - `views/` — rendered Transcripts; regenerable and disposable.

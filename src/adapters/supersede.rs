@@ -7,7 +7,8 @@
 //! leaner formats (Codex, 2026-09) as well as prune and rewind them, so size
 //! says nothing about which body holds more of the conversation
 //! ([ADR](../../docs/adr/2026-09-28-supersede-by-dialog-coverage.md)).
-//! Logical SQLite Sources keep their revision-first order.
+//! Logical SQLite Sources keep their revision-first order; T3 also keeps a
+//! body whose content a newer revision lost.
 
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
@@ -108,16 +109,19 @@ pub fn settle_changed_body(existing: &Capture, incoming: &Capture) -> Result<Bod
         // A body that reaches here at a lower recorded revision was accepted
         // on a recomputed T3 Thread clock. Keep what it replaces.
         let restated = incoming.meta.source_mtime_ms < existing.meta.source_mtime_ms;
-        return Ok(
-            if restated
-                || storage_generation(&incoming.meta.source, incoming.meta.adapter_version)
-                    > storage_generation(&existing.meta.source, existing.meta.adapter_version)
-            {
-                BodySettlement::Revise
-            } else {
-                BodySettlement::Supersede
-            },
-        );
+        let old = storage_generation(&existing.meta.source, existing.meta.adapter_version);
+        let new = storage_generation(&incoming.meta.source, incoming.meta.adapter_version);
+        // T3 purges deleted Threads and ages out old steps at a revision that
+        // is not lower. Only rows of one generation can be matched.
+        let revise = restated
+            || new > old
+            || (existing.meta.source == t3::SOURCE
+                && t3::loses_history(&existing.body_path, &incoming.body_path)?);
+        return Ok(if revise {
+            BodySettlement::Revise
+        } else {
+            BodySettlement::Supersede
+        });
     }
     let adapter = adapter_for(&existing.meta.source).with_context(|| {
         format!(
@@ -218,7 +222,7 @@ impl DialogCoverage {
 /// `<captured-at-ms>.revision.json` (its Provenance, verbatim). The body is
 /// hard-linked, so the current Capture stays intact until the caller renames
 /// the new body over it. Revisions are preserved evidence only — never
-/// Enumerated, Extracted, or rebuilt as Captures.
+/// Enumerated or rebuilt as Captures.
 pub(crate) fn retain_prior_revision(existing: &Capture) -> Result<PathBuf> {
     let meta_name = file_name(&existing.meta_path)?;
     let stem = meta_name
