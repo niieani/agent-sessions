@@ -11,7 +11,8 @@ use super::metadata::{merge_capture_metadata, t3_attachment_body_is_richer};
 use crate::adapters::revision_check_for_adapter;
 use crate::adapters::t3;
 use crate::adapters::{
-    CaptureMeta, CaptureOutcome, RevisionCheck, commit_staged, tmp_sibling, write_capture_meta,
+    CaptureMeta, CaptureOutcome, RefusedRevision, RevisionCheck, commit_staged, tmp_sibling,
+    write_capture_meta,
 };
 
 /// An incoming body streamed next to its Capture, removed again unless
@@ -77,6 +78,11 @@ pub(super) fn settle_unit<R: Read>(
         .as_ref()
         .map_or(incoming, |(_, incoming)| incoming);
     let check = existing.map(|existing| {
+        // Exactly the revision this Capture already refused (a stateless
+        // Host resends what its Bookmark does not cover): unchanged.
+        if refused_again(existing, incoming) {
+            return RevisionCheck::Unchanged;
+        }
         match revision_check_for_adapter(
             ordered.unwrap_or(existing),
             revision.source_mtime_ms,
@@ -93,9 +99,18 @@ pub(super) fn settle_unit<R: Read>(
         }
     });
     let retained = |outcome: CaptureOutcome| -> Result<CaptureOutcome> {
-        if metadata_update {
-            let existing = existing.expect("metadata updates need a Capture");
-            write_capture_meta(meta_path, &merge_capture_metadata(existing, incoming))?;
+        let refused = outcome == CaptureOutcome::Refused;
+        if metadata_update || refused {
+            let existing = existing.expect("a retained body needs a Capture");
+            let mut merged = if metadata_update {
+                merge_capture_metadata(existing, incoming)
+            } else {
+                existing.clone()
+            };
+            if refused {
+                merged.refused_revision = Some(RefusedRevision::of(incoming));
+            }
+            write_capture_meta(meta_path, &merged)?;
         }
         Ok(match outcome {
             CaptureOutcome::Unchanged if metadata_update => CaptureOutcome::Extended,
@@ -114,7 +129,7 @@ pub(super) fn settle_unit<R: Read>(
                 "bundled payload is an older logical revision; keeping the Capture"
             );
             drain(body)?;
-            retained(CaptureOutcome::Refused)
+            retained(CaptureOutcome::Stale)
         }
         None | Some(RevisionCheck::Changed) => {
             // Same commit order as local capture: body first (temp +
@@ -136,6 +151,24 @@ pub(super) fn settle_unit<R: Read>(
             }
         }
     }
+}
+
+/// The incoming sidecar describes exactly the revision `existing` last
+/// refused: same revision, discriminator, and physical segments.
+fn refused_again(existing: &CaptureMeta, incoming: &CaptureMeta) -> bool {
+    existing.refused_revision.as_ref().is_some_and(|refused| {
+        refused.matches(incoming.source_mtime_ms, incoming.source_size)
+            && refused.source_files.len() == incoming.source_files.len()
+            && refused
+                .source_files
+                .iter()
+                .zip(&incoming.source_files)
+                .all(|(left, right)| {
+                    left.path == right.path
+                        && left.mtime_ms == right.mtime_ms
+                        && left.size == right.size
+                })
+    })
 }
 
 fn drain<R: Read>(reader: &mut R) -> Result<()> {

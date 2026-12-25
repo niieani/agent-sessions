@@ -87,7 +87,7 @@ pub fn summary_lines(fleet: &FleetStats, host_count: usize) -> Vec<String> {
         )
     };
     lines.push(format!(
-        "pull {}: {}/{} hosts{unreachable}, {} changed ({} revised), {} unchanged, {} retry-later, {} failed ({} refused){refresh_suffix}",
+        "pull {}: {}/{} hosts{unreachable}, {} changed ({} revised), {} unchanged, {} refused, {} retry-later, {} failed{refresh_suffix}",
         if totals.sessions_captured == 0 {
             "complete (nothing new)"
         } else {
@@ -98,9 +98,9 @@ pub fn summary_lines(fleet: &FleetStats, host_count: usize) -> Vec<String> {
         totals.sessions_captured,
         totals.sessions_revised,
         totals.sessions_unchanged,
+        totals.sessions_refused,
         totals.sessions_retry_later,
         totals.sessions_failed,
-        totals.sessions_refused,
     ));
     lines
 }

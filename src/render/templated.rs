@@ -131,6 +131,15 @@ pub(super) fn render_all_with_options(
         if !unit.owns_trailing_actions {
             body_session.trailing_actions = 0;
         }
+        // History Joins index the Session's Messages; this unit renders a
+        // slice of them.
+        body_session.transcript_facts.history_joins = unit
+            .indices
+            .iter()
+            .enumerate()
+            .filter(|(_, index)| unit.session.transcript_facts.history_joins.contains(index))
+            .map(|(position, _)| position)
+            .collect();
         let body = render_body_with_links(&body_session, &unit.messages, &links, options, &workday);
         let body = branches::navigation(unit, &units, &targets, body)?;
         let mut context = template_context(

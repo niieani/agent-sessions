@@ -190,6 +190,7 @@ pub(super) fn capture(session: &SessionRef, captures: &Path, host: &str) -> Resu
         needs_retry: true,
         native_meta: Some(json!({"accountId":native["accountId"]})),
         goal_attachments: vec![],
+        refused_revision: None,
     };
     super::capture::merge(captures, meta, records)
 }

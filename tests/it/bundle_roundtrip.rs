@@ -521,7 +521,7 @@ fn grown_session_supersedes_and_shrunken_is_refused() {
     assert_eq!(shrunk.stats.sessions_captured, 0);
     assert_eq!(shrunk.stats.sessions_unchanged, 3);
     assert_eq!(shrunk.stats.sessions_refused, 1);
-    assert_eq!(shrunk.stats.sessions_failed, 1);
+    assert_eq!(shrunk.stats.sessions_failed, 0);
     let db = archive.db().unwrap();
     assert_eq!(
         db.messages(s1.id).unwrap().len(),
