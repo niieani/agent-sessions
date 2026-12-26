@@ -44,6 +44,7 @@ pub(super) fn pull_ssh_host(
             transport: pull.transport,
             destination,
             binary: host.remote_bin(),
+            skip_under: &host.skip_repository_lookup_under,
         },
     );
     stats.record_repository_refresh(&host.name, refresh);
@@ -258,6 +259,8 @@ struct RemoteResolver<'a> {
     transport: &'a dyn super::transport::RemoteTransport,
     destination: &'a str,
     binary: &'a str,
+    /// The Host's `skip-repository-lookup-under`; the remote applies it.
+    skip_under: &'a [String],
 }
 impl crate::repository_resolution::Resolver for RemoteResolver<'_> {
     fn lookup(&self, path: &str) -> Result<crate::repository_resolution::Lookup> {
@@ -274,11 +277,24 @@ impl crate::repository_resolution::Resolver for RemoteResolver<'_> {
     }
 }
 impl RemoteResolver<'_> {
-    fn lookup_many_before(&self, paths: &[String], deadline: std::time::Instant) -> LookupResults {
-        let prefix = format!(
-            "{} resolve-repository --budget-ms 120000 --paths-json ",
+    /// The remote command up to its quoted path list. A binary that predates
+    /// `--skip-under` rejects the whole command, so it looks nothing up.
+    fn command_prefix(&self, budget_ms: u128) -> String {
+        let mut command = format!(
+            "{} resolve-repository --budget-ms {budget_ms}",
             super::commands::shell_quote(self.binary)
         );
+        for prefix in self.skip_under {
+            command.push_str(" --skip-under ");
+            command.push_str(&super::commands::shell_quote(prefix));
+        }
+        command.push_str(" --paths-json ");
+        command
+    }
+
+    fn lookup_many_before(&self, paths: &[String], deadline: std::time::Instant) -> LookupResults {
+        let prefix =
+            self.command_prefix(crate::repository_resolution::HOST_LOOKUP_BUDGET.as_millis());
         // Include the JSON array delimiters and outer shell quotes. Count
         // serialized UTF-8 bytes and POSIX quote expansion, not path characters.
         let base_bytes = prefix.len() + 4;
@@ -324,18 +340,23 @@ impl RemoteResolver<'_> {
                 "Host repository lookup budget exhausted; retry later"
             );
             let command = format!(
-                "{} resolve-repository --budget-ms {} --paths-json {}",
-                super::commands::shell_quote(self.binary),
-                remote_budget.as_millis(),
+                "{}{}",
+                self.command_prefix(remote_budget.as_millis()),
                 super::commands::shell_quote(&serde_json::to_string(paths)?)
             );
             let output = self
                 .transport
                 .run_bounded(self.destination, &command, remaining)?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::ensure!(
+                self.skip_under.is_empty()
+                    || !stderr.contains("unexpected argument '--skip-under'"),
+                "remote agent-sessions is too old to honour skip-repository-lookup-under; \
+                 it looked up no repository"
+            );
             anyhow::ensure!(
                 output.status.success(),
-                "remote repository lookup failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "remote repository lookup failed: {stderr}"
             );
             let answers: LookupResults = serde_json::from_slice(&output.stdout)?;
             anyhow::ensure!(
@@ -424,6 +445,7 @@ mod repository_chunks {
             transport: &transport,
             destination: "host",
             binary: "/bin/with 'quotes'/agent-sessions",
+            skip_under: &[],
         };
         let mut paths = (0..3000)
             .map(|i| format!("/root/{}-{i}", "é'\\\"".repeat(20)))
@@ -455,6 +477,7 @@ mod repository_chunks {
             transport: &transport,
             destination: "host",
             binary: "agent-sessions",
+            skip_under: &[],
         };
         let paths = (0..4)
             .map(|i| format!("/{i}{}", "x".repeat(60_000)))
@@ -476,12 +499,46 @@ mod repository_chunks {
     }
 
     #[test]
+    fn a_remote_without_the_skip_flag_is_named_as_too_old() {
+        struct Older;
+        impl RemoteTransport for Older {
+            fn run(&self, _: &str, command: &str) -> Result<Output> {
+                assert!(command.contains(" --skip-under '/mnt/it'\\''s' --paths-json "));
+                Ok(Output {
+                    status: ExitStatus::from_raw(2 << 8),
+                    stdout: Vec::new(),
+                    stderr: b"error: unexpected argument '--skip-under' found\n".to_vec(),
+                })
+            }
+            fn run_bounded(&self, d: &str, c: &str, _: std::time::Duration) -> Result<Output> {
+                self.run(d, c)
+            }
+            fn copy(&self, _: &Path, _: &str, _: &str) -> Result<Output> {
+                unreachable!()
+            }
+            fn spawn(&self, _: &str, _: &str) -> Result<Child> {
+                unreachable!()
+            }
+        }
+        let resolver = RemoteResolver {
+            transport: &Older,
+            destination: "host",
+            binary: "agent-sessions",
+            skip_under: &["/mnt/it's".into()],
+        };
+        let answers = resolver.lookup_many(&["/work".into()]).unwrap();
+        let error = answers["/work"].as_ref().unwrap_err();
+        assert!(error.contains("too old to honour"), "{error}");
+    }
+
+    #[test]
     fn empty_and_single_oversized_path_do_not_block_other_paths() {
         let transport = Transport::default();
         let resolver = RemoteResolver {
             transport: &transport,
             destination: "host",
             binary: "agent-sessions",
+            skip_under: &[],
         };
         assert!(resolver.lookup_many(&[]).unwrap().is_empty());
         assert!(transport.commands.borrow().is_empty());

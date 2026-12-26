@@ -10,6 +10,7 @@ use serde::Deserialize;
 use super::view_config::ViewConfig;
 use crate::adapters::AVAILABLE_SOURCES;
 use crate::pull::StoreRoots;
+use crate::repository_resolution::SkipPrefixes;
 use crate::timefmt::parse_duration;
 
 /// Where the remote binary lives by convention: relative to the remote
@@ -43,6 +44,10 @@ pub struct HostConfig {
     pub remote_bin: Option<String>,
     /// Override `[pull] unreachable-grace` for this Host.
     pub unreachable_grace: Option<String>,
+    /// Absolute path prefixes on this Host that repository lookups never
+    /// touch, such as removable volumes.
+    #[serde(default)]
+    pub skip_repository_lookup_under: Vec<String>,
 }
 
 impl HostConfig {
@@ -62,6 +67,7 @@ impl HostConfig {
             chatgpt_root: None,
             remote_bin: None,
             unreachable_grace: None,
+            skip_repository_lookup_under: Vec::new(),
         }
     }
 
@@ -69,6 +75,11 @@ impl HostConfig {
         self.unreachable_grace
             .as_deref()
             .unwrap_or(&pull.unreachable_grace)
+    }
+
+    pub(crate) fn skip_prefixes(&self) -> Result<SkipPrefixes> {
+        SkipPrefixes::new(&self.skip_repository_lookup_under)
+            .with_context(|| format!("host {:?}: skip-repository-lookup-under", self.name))
     }
 
     pub(crate) fn store_roots(&self) -> StoreRoots {
@@ -258,6 +269,7 @@ impl FleetConfig {
         config.views.validate()?;
         config.pull.validate()?;
         for host in &config.hosts {
+            host.skip_prefixes()?;
             parse_duration(host.unreachable_grace(&config.pull)).with_context(|| {
                 format!(
                     "host {:?}: unreachable-grace must be an integer followed by ms, s, m, h, or d",

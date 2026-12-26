@@ -486,15 +486,27 @@ fn bare_bundle_export_isolates_schema_drift() {
 
 #[test]
 fn deleted_worktree_resolves_from_captured_t3_project_repository() {
-    t3_repository_fallback(false);
+    t3_repository_fallback(None);
 }
 
 #[test]
 fn unavailable_workspace_resolves_from_t3_without_recording_missing() {
-    t3_repository_fallback(true);
+    t3_repository_fallback(Some(|| {
+        anyhow::bail!("repository process timed out; retry later")
+    }));
 }
 
-fn t3_repository_fallback(unavailable: bool) {
+#[test]
+fn skipped_workspace_resolves_from_t3_without_recording_an_observation() {
+    t3_repository_fallback(Some(|| {
+        Ok(agent_sessions::repository_resolution::Lookup::Skipped)
+    }));
+}
+
+type Answer = fn() -> anyhow::Result<agent_sessions::repository_resolution::Lookup>;
+
+/// `unanswered` replaces the real lookup, which observes a missing workspace.
+fn t3_repository_fallback(unanswered: Option<Answer>) {
     use agent_sessions::{
         archive::{Archive, rebuild},
         pull::pull_localhost,
@@ -513,16 +525,17 @@ fn t3_repository_fallback(unavailable: bool) {
     let archive = Archive::open(&tmp.path().join("archive")).unwrap();
     let mut roots = common::empty_roots(tmp.path());
     roots.claude = tmp.path().join("claude");
-    struct Unavailable;
+    struct Unavailable(Answer);
     impl agent_sessions::repository_resolution::Resolver for Unavailable {
         fn lookup(&self, _: &str) -> anyhow::Result<agent_sessions::repository_resolution::Lookup> {
-            anyhow::bail!("repository process timed out; retry later")
+            (self.0)()
         }
     }
-    // T3 may arrive after either an observed missing workspace or a lookup
-    // execution failure. Neither case needs another directory probe.
-    if unavailable {
-        agent_sessions::pull::pull_localhost_with_resolver(&archive, &roots, "host", &Unavailable)
+    // T3 may arrive after an observed missing workspace, a lookup execution
+    // failure or a configured skip. No case needs another directory probe.
+    let unavailable = unanswered.map(Unavailable);
+    if let Some(resolver) = &unavailable {
+        agent_sessions::pull::pull_localhost_with_resolver(&archive, &roots, "host", resolver)
             .unwrap();
         assert!(
             archive.db().unwrap().sessions_with_dialog().unwrap()[0]
@@ -546,8 +559,10 @@ fn t3_repository_fallback(unavailable: bool) {
             panic!("settled Missing directory must not be looked up again");
         }
     }
-    let resolver: &dyn agent_sessions::repository_resolution::Resolver =
-        if unavailable { &Unavailable } else { &NoLookup };
+    let resolver: &dyn agent_sessions::repository_resolution::Resolver = match &unavailable {
+        Some(resolver) => resolver,
+        None => &NoLookup,
+    };
     agent_sessions::pull::pull_localhost_with_resolver(&archive, &roots, "host", resolver).unwrap();
     let rows = archive.db().unwrap().sessions_with_dialog().unwrap();
     let session = rows.iter().find(|s| s.source == "claude").unwrap();

@@ -25,7 +25,7 @@ pub fn summary_lines(fleet: &FleetStats, host_count: usize) -> Vec<String> {
     }
     for refresh in &fleet.totals.repository_refresh {
         lines.push(format!(
-            "{}/repository-resolution  failed {} · retry-later {}{}{}",
+            "{}/repository-resolution  failed {} · retry-later {}{}{}{}",
             refresh.host,
             refresh.units_failed,
             refresh.retry_later,
@@ -34,6 +34,10 @@ pub fn summary_lines(fleet: &FleetStats, host_count: usize) -> Vec<String> {
                 .as_ref()
                 .map(|p| format!(" · sample {p:?}"))
                 .unwrap_or_default(),
+            match refresh.skipped {
+                0 => String::new(),
+                count => format!(" · skipped {count} (skip-repository-lookup-under)"),
+            },
             refresh
                 .error
                 .as_ref()
@@ -69,7 +73,11 @@ pub fn summary_lines(fleet: &FleetStats, host_count: usize) -> Vec<String> {
         (count, 0) => format!(", {count} unreachable"),
         (count, overdue) => format!(", {count} unreachable ({overdue} beyond unreachable-grace)"),
     };
-    let refresh_suffix = if totals.repository_refresh.is_empty() {
+    let refresh_suffix = if totals
+        .repository_refresh
+        .iter()
+        .all(|r| r.units_failed == 0 && r.retry_later == 0 && r.error.is_none())
+    {
         String::new()
     } else {
         format!(

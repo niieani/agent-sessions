@@ -13,6 +13,7 @@ use super::transport::RemoteTransport;
 use crate::adapters::AVAILABLE_SOURCES;
 use crate::archive::Archive;
 use crate::pull::{PullStats, SourcePullStats, pull_localhost_locked};
+use crate::repository_resolution::GitResolver;
 use crate::timefmt::{format_elapsed, frontmatter};
 
 /// How one fleet Pull reaches its remotes.
@@ -76,8 +77,13 @@ pub fn pull_hosts(
         let grace = crate::timefmt::parse_duration(grace_text)?;
         archive.db()?.track_host(&host.name, now_ms())?;
         let result = match &host.ssh {
-            None => pull_localhost_locked(archive, &host.store_roots(), &host.name)
-                .map(HostPull::Pulled),
+            None => pull_localhost_locked(
+                archive,
+                &host.store_roots(),
+                &host.name,
+                &GitResolver::skipping(host.skip_prefixes()?),
+            )
+            .map(HostPull::Pulled),
             Some(_) => pull_ssh_host(archive, host, pull),
         };
         match result {

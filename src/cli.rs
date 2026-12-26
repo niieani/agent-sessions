@@ -133,6 +133,9 @@ enum Command {
         paths_json: Option<String>,
         #[arg(long, hide = true)]
         budget_ms: Option<u64>,
+        /// Path prefix no lookup may touch (repeatable).
+        #[arg(long, value_name = "PREFIX")]
+        skip_under: Vec<String>,
     },
     Export {
         /// Working-path glob to exclude before Capture (repeatable).
@@ -400,6 +403,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             path,
             paths_json,
             budget_ms,
+            skip_under,
         } => {
             use crate::repository_resolution::Resolver;
             let resolver = crate::repository_resolution::GitResolver::with_limits(
@@ -408,7 +412,10 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     .map(std::time::Duration::from_millis)
                     .unwrap_or(crate::repository_resolution::HOST_LOOKUP_BUDGET)
                     .min(crate::repository_resolution::HOST_LOOKUP_BUDGET),
-            );
+            )
+            .with_skip(crate::repository_resolution::SkipPrefixes::new(
+                &skip_under,
+            )?);
             if let Some(path) = path {
                 println!("{}", serde_json::to_string(&resolver.lookup(&path)?)?);
             } else {

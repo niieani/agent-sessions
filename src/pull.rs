@@ -112,6 +112,9 @@ pub struct PullStats {
 pub struct RepositoryRefreshReport {
     pub retry_later: usize,
     pub retry_sample: Option<String>,
+    /// Distinct paths left alone by `skip-repository-lookup-under`; expected,
+    /// never a failure.
+    pub skipped: usize,
     pub host: String,
     pub units_failed: usize,
     pub error: Option<String>,
@@ -146,6 +149,7 @@ impl PullStats {
                 host: host.into(),
                 retry_later: stats.retry_later,
                 retry_sample: stats.retry_sample,
+                skipped: stats.skipped,
                 units_failed: stats.units_failed,
                 error: None,
             },
@@ -160,11 +164,16 @@ impl PullStats {
                     units_failed: 0,
                     retry_later: 0,
                     retry_sample: None,
+                    skipped: 0,
                     error: Some(format!("{error:#}")),
                 }
             }
         };
-        if report.units_failed > 0 || report.error.is_some() || report.retry_later > 0 {
+        if report.units_failed > 0
+            || report.error.is_some()
+            || report.retry_later > 0
+            || report.skipped > 0
+        {
             self.repository_refresh.push(report);
         }
     }
@@ -221,7 +230,7 @@ pub fn pull_localhost_with_resolver(
     let _writer_lock = archive.acquire_writer_lock()?;
     crate::origins::preserve_current(archive, &archive.db()?)?;
     crate::pull::selection::reconcile_index(archive)?;
-    let stats = pull_localhost_locked_with_resolver(archive, roots, host, resolver)?;
+    let stats = pull_localhost_locked(archive, roots, host, resolver)?;
     crate::origins::reconcile(archive, &mut archive.db()?)?;
     let config = crate::fleet::FleetConfig::load(archive.root())?.unwrap_or_default();
     warn_store_retention(&stats, config.pull.warn_store_retention);
@@ -233,18 +242,6 @@ pub fn pull_localhost_with_resolver(
 /// Fleet collection holds one guard across every Host so that no other CLI
 /// mutation can interleave with any Capture commit or SQLite update.
 pub(crate) fn pull_localhost_locked(
-    archive: &Archive,
-    roots: &StoreRoots,
-    host: &str,
-) -> Result<PullStats> {
-    pull_localhost_locked_with_resolver(
-        archive,
-        roots,
-        host,
-        &crate::repository_resolution::GitResolver,
-    )
-}
-fn pull_localhost_locked_with_resolver(
     archive: &Archive,
     roots: &StoreRoots,
     host: &str,

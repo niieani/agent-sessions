@@ -48,7 +48,7 @@ views/               generated Transcripts and indexes
 
 Per-Host/Source reports distinguish new, extended, revised, unchanged, refused, retry-later and failed units. Successful changed and no-op runs exit zero; collection, parse, read and Archive failures exit nonzero.
 
-Concurrent native writes cause bounded Capture retries. A still-busy Session reports `retry-later`, preserves its previous Capture and Source Bookmark, and remains eligible next time. Busy Sessions and bounded Git lookup deferrals alone are nonfatal. Repository-resolution deferrals have a separate report row. Each retry-later event remains observable; there is no automatic age-based escalation.
+Concurrent native writes cause bounded Capture retries. A still-busy Session reports `retry-later`, preserves its previous Capture and Source Bookmark, and remains eligible next time. Busy Sessions and bounded Git lookup deferrals alone are nonfatal. Repository-resolution deferrals have a separate report row, which also counts paths [skipped by configuration](configuration.md#keep-repository-lookups-off-a-volume). Each retry-later event remains observable; there is no automatic age-based escalation.
 
 Unreachable SSH Hosts use the [configured grace period](configuration.md#local-and-ssh-hosts). Authentication and host-key failures remain errors. Store Retention warnings cover finite windows of 30 days or less; they do not change the native tool's settings.
 

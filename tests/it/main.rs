@@ -86,6 +86,7 @@ mod render_store_boundary;
 mod repository_deadlines;
 mod repository_projects;
 mod repository_resolution;
+mod repository_skip;
 mod retitle;
 mod session_day;
 mod session_day_hierarchy;

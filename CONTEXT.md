@@ -266,6 +266,8 @@ across failed lookups and Rebuild. Settled observations are reused until the Cap
 evidence can resolve a missing workspace without repeating its Git lookup. T3
 repository evidence prefers the origin identity over an upstream canonical key.
 It is separate from Source-recorded Git facts.
+A path under one of its Host's `skip-repository-lookup-under` prefixes is skipped:
+not looked up, not observed, and not a failure.
 A missing workspace with a recorded branch and no repository is unresolved and
 renders Loose while retaining its original path.
 

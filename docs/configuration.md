@@ -28,6 +28,22 @@ An SSH Host that cannot be reached is skipped within its effective grace period;
 
 Per-Host Store overrides are `claude-root`, `codex-root`, `pi-root`, `cursor-root`, `agy-root`, `t3-root` and `chatgpt-root`. `agy-root` names the Antigravity CLI base (default `~/.gemini/antigravity-cli`), containing `brain/` and `conversation_summaries.db`. The agy Source also reads every `userdata/providers/antigravity/*/antigravity-acp` root under the Host's T3 base (`t3-root`, default `~/.t3`), where T3 Code keeps the conversations it runs through `agy acp`. With no configuration, a pull therefore collects both `~/.gemini/antigravity-cli` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`; a remote agy export is passed `t3-root` too when it is set. `cursor-root` names the database file; `t3-root` names the base containing `userdata/statev2.sqlite`. Configured local Hosts use these fields rather than the synthesized-localhost CLI root overrides.
 
+### Keep repository lookups off a volume
+
+Pull starts Git in each Session's recorded working directory to find its repository. On macOS, doing that on an external drive can open a permission prompt, which an unattended run cannot answer and which can hold up other programs using the drive. List the prefixes to leave alone on that Host:
+
+```toml
+[[host]]
+name = "local"
+skip-repository-lookup-under = ["/Volumes"]
+```
+
+Entries are absolute paths, matched by whole components; `~` and globs are not supported. Write the real location, not a symlink to it. `/Volumes` covers every mounted drive on macOS. Paths that only lead under a prefix, through a symlink or a worktree of a repository stored there, are skipped too.
+
+Skipped Sessions are still collected. They keep their earlier placement, or use a T3 Link, a Name Table entry or their path. The Pull report counts skipped paths per Host, and a skip does not change the exit code. SSH Hosts take the same setting, with paths as they are on that Host. An older remote binary is upgraded first; if it cannot be, that Host fails with a message naming this setting, and nothing is looked up there.
+
+The setting covers repository lookups only. Store roots, the Archive, `[views] output`, templates, Name Table files and the Digest tokenizer are read wherever you configure them. If Git's own global configuration includes a file on the drive, Git still reads it.
+
 ## Workdays and Views
 
 ```toml

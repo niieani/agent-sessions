@@ -57,6 +57,8 @@ This groups Transcripts by workday, starting at 04:00 UTC. After changing View s
 agent-sessions render --archive "$archive"
 ```
 
+On a Mac that collects unattended, `skip-repository-lookup-under` keeps repository lookups from triggering permission prompts for external drives; see [configuration](docs/configuration.md#keep-repository-lookups-off-a-volume).
+
 ## Common commands
 
 | Task | Command |

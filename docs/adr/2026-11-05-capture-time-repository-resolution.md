@@ -59,6 +59,8 @@ fallbacks; it cannot perform a Host lookup.
 - T3 data alone: rejected. It covers only T3-launched Sessions.
 - Populate the native Git snapshot with inferred URLs: rejected. It would
   misrepresent what the Source recorded.
+- Detecting removable volumes automatically: rejected. Asking about a volume can
+  itself touch it, and shells with access should keep resolving those paths.
 - Database-only enrichment: rejected. Deleted worktrees cannot be looked up again
   after Rebuild.
 
@@ -92,6 +94,19 @@ placement or a path Project until a Pull from a shell can resolve them, unless a
 captured T3 Link or Name Table supplies identity. A timeout cannot justify Loose
 placement or an unresolved marker. Shell and launchd checks are both required
 on the collection Host: a successful interactive lookup does not prove unattended access.
+
+A deadline bounds the wait but not the prompt: macOS still shows it, and while it
+is open other programs can block on the same volume, even ones that already have
+access. A Host can therefore list `skip-repository-lookup-under` prefixes that
+lookups never touch. Unlike a timeout, a skip is chosen, so it is counted once
+per path and is not retry-later; like a timeout, it is no observation, so facts
+and placement stay as they were. Comparing the recorded path alone is not enough,
+because a symlink, a linked worktree or a repository's configuration can lead Git
+into a prefix. The lookup reads those pointers first, without following them, and
+starts Git only when none leads there. The walk mirrors Git's discovery rather
+than replacing it, so unlisted paths keep Git's own answers. It costs a few short
+child processes per path, only on Hosts with the setting. Git's own global
+configuration is outside the walk: it must not include files under a prefix.
 
 Project identity affects grouping and layout, never Dialog Fingerprints, covered
 ranges, paid-for Digests, or Locked Titles. Default View paths move from

@@ -92,9 +92,15 @@ pub(super) fn ensure_remote_binary(
     let central = Platform::build()?;
     if probe.platform != central {
         bail!(
-            "{remote_bin} reports {:?}, not {expected:?}; {}",
+            "{remote_bin} reports {:?}, not {expected:?}; {}{}",
             probe.version,
-            cross_platform_refusal(&probe.platform, remote_bin)
+            cross_platform_refusal(&probe.platform, remote_bin),
+            if host.skip_repository_lookup_under.is_empty() {
+                ""
+            } else {
+                "; this version cannot be trusted to honour skip-repository-lookup-under, \
+                 so nothing was collected or looked up there"
+            }
         );
     }
     tracing::info!(

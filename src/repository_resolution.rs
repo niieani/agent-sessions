@@ -5,6 +5,9 @@ use crate::{
     },
     archive::Archive,
 };
+mod skip;
+pub use skip::SkipPrefixes;
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +22,10 @@ pub enum Lookup {
     Resolved(String),
     Path,
     Missing,
+    /// Not looked up: the path leads under one of the Host's
+    /// `skip-repository-lookup-under` prefixes. An answer in transit only; it
+    /// observes nothing, so it is never stored in a [`Fact`].
+    Skipped,
 }
 /// Independent results per recorded working path; errors remain retryable.
 pub type LookupResults = BTreeMap<String, std::result::Result<Lookup, String>>;
@@ -70,18 +77,35 @@ pub trait Resolver {
 pub struct GitResolver;
 pub struct BoundedGitResolver {
     per_lookup: Duration,
-    deadline: Instant,
+    /// Shared by every lookup, on top of each batch's own budget.
+    deadline: Option<Instant>,
+    skip: SkipPrefixes,
 }
 impl GitResolver {
+    /// The ordinary limits, never touching anything under `skip`.
+    pub fn skipping(skip: SkipPrefixes) -> BoundedGitResolver {
+        BoundedGitResolver {
+            per_lookup: GIT_LOOKUP_TIMEOUT,
+            deadline: None,
+            skip,
+        }
+    }
     pub fn with_limits(per_lookup: Duration, budget: Duration) -> BoundedGitResolver {
         BoundedGitResolver {
             per_lookup,
-            deadline: Instant::now() + budget,
+            deadline: Some(Instant::now() + budget),
+            skip: SkipPrefixes::default(),
         }
     }
-    fn lookup_until(path: &str, deadline: Instant) -> Result<Lookup> {
+    fn lookup_until(path: &str, deadline: Instant, skip: &SkipPrefixes) -> Result<Lookup> {
+        if skip.covers_as_written(Path::new(path)) {
+            return Ok(Lookup::Skipped);
+        }
         if Instant::now() >= deadline {
             bail!("Host repository lookup budget exhausted; retry later");
+        }
+        if (skip::Guard { skip, deadline }).leads_into_prefix(path)? {
+            return Ok(Lookup::Skipped);
         }
         // Never stat the recorded path, or use Command::current_dir: either
         // can block the parent on TCC/removable volumes before a child exists.
@@ -174,22 +198,33 @@ done
 
 impl Resolver for GitResolver {
     fn lookup(&self, path: &str) -> Result<Lookup> {
-        Self::lookup_until(path, Instant::now() + GIT_LOOKUP_TIMEOUT)
+        self.lookup_before(path, Instant::now() + GIT_LOOKUP_TIMEOUT)
     }
     fn lookup_before(&self, path: &str, deadline: Instant) -> Result<Lookup> {
-        Self::lookup_until(path, deadline.min(Instant::now() + GIT_LOOKUP_TIMEOUT))
+        Self::lookup_until(
+            path,
+            deadline.min(Instant::now() + GIT_LOOKUP_TIMEOUT),
+            &SkipPrefixes::default(),
+        )
+    }
+}
+impl BoundedGitResolver {
+    /// Never touch anything under `skip`.
+    pub fn with_skip(self, skip: SkipPrefixes) -> Self {
+        Self { skip, ..self }
     }
 }
 impl Resolver for BoundedGitResolver {
     fn lookup(&self, path: &str) -> Result<Lookup> {
-        self.lookup_before(path, self.deadline)
+        self.lookup_before(path, Instant::now() + self.per_lookup)
     }
     fn lookup_before(&self, path: &str, deadline: Instant) -> Result<Lookup> {
         GitResolver::lookup_until(
             path,
             deadline
-                .min(self.deadline)
+                .min(self.deadline.unwrap_or(deadline))
                 .min(Instant::now() + self.per_lookup),
+            &self.skip,
         )
     }
 }
@@ -201,6 +236,8 @@ pub struct RefreshStats {
     pub units_failed: usize,
     pub retry_later: usize,
     pub retry_sample: Option<String>,
+    /// Distinct paths left alone by `skip-repository-lookup-under`.
+    pub skipped: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -280,6 +317,7 @@ fn refresh_indexed(
     };
     let mut t3 = None;
     let mut deferred = std::collections::BTreeSet::new();
+    let mut skipped = std::collections::BTreeSet::new();
     for candidate in pending {
         let key = (candidate.host.clone(), candidate.path.clone());
         let settled = candidate
@@ -318,26 +356,30 @@ fn refresh_indexed(
             }
         } else {
             match answers.get(&candidate.path) {
-                Some(Ok(answer)) => answer.clone(),
-                Some(Err(error)) => {
+                Some(Ok(answer)) if *answer != Lookup::Skipped => answer.clone(),
+                Some(unanswered) => {
+                    let mut captured = None;
                     if candidate.source != "t3" {
                         if t3.is_none() {
                             t3 = Some(db.repository_t3_fallbacks()?);
                         }
-                        if let Some(url) = t3
+                        captured = t3
                             .as_ref()
                             .unwrap()
-                            .get(&(candidate.source.clone(), candidate.native_id.clone()))
-                        {
-                            Lookup::Resolved(url.clone())
-                        } else {
+                            .get(&(candidate.source.clone(), candidate.native_id.clone()));
+                    }
+                    if let Some(url) = captured {
+                        Lookup::Resolved(url.clone())
+                    } else {
+                        if let Err(error) = unanswered {
                             deferred.insert(candidate.path.clone());
                             tracing::warn!(path=candidate.path,%error,"repository lookup retry later");
-                            continue;
+                        } else if skipped.insert(candidate.path.clone()) {
+                            tracing::debug!(
+                                path = candidate.path,
+                                "repository lookup skipped by skip-repository-lookup-under"
+                            );
                         }
-                    } else {
-                        deferred.insert(candidate.path.clone());
-                        tracing::warn!(path=candidate.path,%error,"repository lookup retry later");
                         continue;
                     }
                 }
@@ -396,6 +438,7 @@ fn refresh_indexed(
         };
         if matches!(fact.lookup, Lookup::Resolved(_)) {
             deferred.remove(&fact.path);
+            skipped.remove(&fact.path);
             sticky.insert(key, fact.lookup.clone());
         }
         meta.repository_resolution = Some(fact);
@@ -406,6 +449,7 @@ fn refresh_indexed(
         }
         db.index_repository_fact(&meta)?;
     }
+    stats.skipped = skipped.len();
     stats.retry_later = deferred.len();
     stats.retry_sample = deferred.into_iter().next();
     Ok(stats)
@@ -549,6 +593,10 @@ pub(crate) fn refresh_captures(
                 .or_insert_with(|| {
                     resolver
                         .lookup_before(&path, deadline)
+                        .and_then(|answer| match answer {
+                            Lookup::Skipped => bail!("skipped by configuration"),
+                            answer => Ok(answer),
+                        })
                         .map_err(|e| format!("{e:#}"))
                 })
                 .clone()
