@@ -33,6 +33,8 @@ When available, binaries are listed on [GitHub Releases](https://github.com/niie
 
 Linux releases link SQLite and zstd into a static musl executable and use rustls for TLS. macOS releases use system macOS libraries without requiring Homebrew runtime libraries. Bundled TLS roots update with the binary.
 
+Releases after 0.4.19 are signed and notarized for macOS, so permissions such as access to removable volumes carry over to later releases. The first signed release still asks once, because macOS sees 0.4.19 and earlier as different programs: run it on each Mac while someone can answer. Keep the same installation path. Source builds have no stable signature, so macOS may ask again after each build.
+
 Use GitHub CLI to list releases and select a published tag:
 
 ```sh
