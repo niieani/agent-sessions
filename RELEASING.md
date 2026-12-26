@@ -68,7 +68,8 @@ components, and targets for both workflows and source builds. All action
 references use full commit SHAs with version comments; checkout does not persist
 credentials. Update these pins deliberately and validate both platforms.
 
-Both build jobs must succeed before publishing one GitHub Release with:
+Both build jobs and the macOS signing and verification jobs must succeed before
+publishing one GitHub Release with:
 
 - `agent-sessions-<version>-aarch64-apple-darwin.tar.gz`
 - `agent-sessions-<version>-x86_64-unknown-linux-musl.tar.gz`
@@ -79,8 +80,6 @@ builds use `actions/attest` in a separate job that only downloads and attests
 archives; tests and build scripts run without OIDC or attestation write access.
 Publication waits for this job to succeed. Private builds skip attestation issuance
 because GitHub requires Enterprise Cloud for private-repository attestations.
-macOS binaries use Rust's ad-hoc signing; Developer ID signing/notarization is
-outside this release setup.
 
 Before asking the fleet to upgrade, download both assets, verify `SHA256SUMS`,
 and smoke-test `--version` on each platform. Follow the README install commands
@@ -89,6 +88,48 @@ For mixed-platform SSH Pull, upgrade remotes to the same release before the
 central Host. Self-deploy copies the central binary only to same-platform
 remotes; a remote on another platform with a different version fails its Pull
 and keeps its own binary.
+
+## macOS signing
+
+The `sign` job signs the built macOS binary with the Developer ID Application
+certificate, the hardened runtime and a secure timestamp, then notarizes it.
+Anything but `Accepted` from Apple stops the release before publication.
+`verify-macos` then checks the final archive: signature, designated requirement,
+hardened runtime, timestamp, notarization and `--version`. A bare executable
+cannot carry a stapled ticket, so Gatekeeper looks the ticket up online.
+
+Every release must have this designated requirement:
+
+```text
+identifier "org.brzoska.agent-sessions" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TG9Z29QU3L
+```
+
+**Never change the identifier or the team.** macOS stores privacy permissions
+against them, so a change makes every Mac ask again. Renewing the certificate
+within the same team is safe. See the
+[decision](docs/adr/2026-12-26-macos-releases-keep-one-code-identity.md).
+
+Check an installed release with:
+
+```bash
+codesign --verify --strict --verbose=2 "$HOME/.local/bin/agent-sessions"
+codesign -d -r- "$HOME/.local/bin/agent-sessions"
+spctl --assess --type install --verbose=2 "$HOME/.local/bin/agent-sessions"
+```
+
+Expect `satisfies its Designated Requirement`, the requirement above and
+`source=Notarized Developer ID`.
+
+Signing credentials come from 1Password through the `OP_SERVICE_ACCOUNT_TOKEN`
+secret. Only the `Sign` and `Notarize` steps receive it. That job does not check
+out the repository, restore a cache or execute the binary, and it deletes the
+temporary keychain and key files even on failure. Never use the secret in `ci.yml`
+or in a workflow that a branch or pull request can trigger. The job runs in the
+`release` environment, so the secret can live there, limited to `v*` tags.
+
+If signing or notarization fails for a reason outside the tagged commit, such as
+credentials or an Apple outage, fix the cause and rerun the failed jobs: nothing
+has been published. A workflow defect needs a new version and tag.
 
 ## Fleet installation
 

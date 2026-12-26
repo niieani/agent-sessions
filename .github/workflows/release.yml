@@ -11,6 +11,12 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # macOS stores privacy permissions against this identifier and team. Changing
+  # either makes every installed copy a new program that must ask again.
+  MACOS_IDENTIFIER: org.brzoska.agent-sessions
+  APPLE_TEAM_ID: TG9Z29QU3L
+
 jobs:
   build:
     permissions:
@@ -21,8 +27,11 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
+            # Must not match the release-* pattern: only `sign` may release it.
+            artifact: unsigned-aarch64-apple-darwin
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
+            artifact: release-x86_64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -86,12 +95,167 @@ jobs:
           tar -C "target/$TARGET/release" -czf "dist/agent-sessions-$RELEASE_VERSION-$TARGET.tar.gz" agent-sessions
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: ${{ matrix.artifact }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  attest:
+  # The only job that sees signing credentials. It never checks out the
+  # repository, restores a cache, or executes the binary it signs.
+  sign:
     needs: build
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-aarch64-apple-darwin
+          path: unsigned
+      - name: Unpack unsigned binary
+        run: |
+          archive="unsigned/agent-sessions-${GITHUB_REF_NAME#v}-aarch64-apple-darwin.tar.gz"
+          test "$(tar -tzf "$archive")" = agent-sessions
+          mkdir stage
+          tar -C stage -xzf "$archive"
+          test -f stage/agent-sessions
+          test ! -L stage/agent-sessions
+      - uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: 2.43.0
+      - name: Sign
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: |
+          umask 077
+          signing_dir="$RUNNER_TEMP/signing"
+          keychain="$signing_dir/signing.keychain-db"
+          mkdir "$signing_dir"
+
+          item='op://Automation/Apple Release Signing Developer ID Certificate'
+          op read "$item/Apple Release Signing Developer ID Certificate.p12" \
+            --out-file "$signing_dir/developer-id.p12" > /dev/null
+          certificate_password=$(op read "$item/password")
+
+          keychain_password=$(openssl rand -hex 32)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # codesign builds the certificate chain from the search list.
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+          security import "$signing_dir/developer-id.p12" -k "$keychain" \
+            -P "$certificate_password" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          identity=$(awk -v team="($APPLE_TEAM_ID)" \
+            '/Developer ID Application/ && index($0, team) { print $2; exit }' <<< "$identities")
+          if [[ -z "$identity" ]]; then
+            echo "No valid Developer ID Application identity for team $APPLE_TEAM_ID" >&2
+            exit 1
+          fi
+
+          codesign --force --sign "$identity" --keychain "$keychain" \
+            --identifier "$MACOS_IDENTIFIER" --options runtime --timestamp \
+            stage/agent-sessions
+          codesign --verify --strict --verbose=2 stage/agent-sessions
+      - name: Notarize
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: |
+          umask 077
+          signing_dir="$RUNNER_TEMP/signing"
+          item='op://Automation/Apple Developer App Store Connect AuthKey Github Releases'
+          op read "$item/AuthKey.p8" --out-file "$signing_dir/AuthKey.p8" > /dev/null
+          key_id=$(op read "$item/NOTARY_KEY_ID")
+          issuer_id=$(op read "$item/NOTARY_ISSUER_ID")
+          credentials=(--key "$signing_dir/AuthKey.p8" --key-id "$key_id" --issuer "$issuer_id")
+
+          ditto -c -k --keepParent stage/agent-sessions "$signing_dir/notary.zip"
+          submitted=true
+          result=$(xcrun notarytool submit "$signing_dir/notary.zip" "${credentials[@]}" \
+            --wait --timeout 45m --output-format json) || submitted=false
+          printf '%s\n' "$result"
+          if [[ "$submitted" != true ]] || ! jq -e '.status == "Accepted"' <<< "$result" > /dev/null; then
+            submission=$(jq -r '.id // empty' <<< "$result" || true)
+            if [[ -n "$submission" ]]; then
+              xcrun notarytool log "$submission" "${credentials[@]}" || true
+            fi
+            echo 'Apple did not accept the binary for notarization' >&2
+            exit 1
+          fi
+      - name: Remove signing credentials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing/signing.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/signing"
+      # A bare executable has nowhere to staple a ticket; Gatekeeper looks it up online.
+      - name: Package
+        run: |
+          mkdir dist
+          tar -C stage -czf "dist/agent-sessions-${GITHUB_REF_NAME#v}-aarch64-apple-darwin.tar.gz" agent-sessions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-aarch64-apple-darwin
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # Executes the signed binary, so it runs apart from the credentials.
+  verify-macos:
+    needs: sign
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-aarch64-apple-darwin
+          path: dist
+      - name: Verify signed archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          archive="dist/agent-sessions-$version-aarch64-apple-darwin.tar.gz"
+          test "$(tar -tzf "$archive")" = agent-sessions
+          tar -xzf "$archive"
+          codesign --verify --strict --verbose=2 agent-sessions
+
+          # The two certificate fields mark a Developer ID intermediate and a
+          # Developer ID Application leaf, so a renewed certificate still matches.
+          expected="identifier \"$MACOS_IDENTIFIER\" and anchor apple generic"
+          expected+=' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+          expected+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+          expected+=" and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+          # csreq prints both in one canonical spelling.
+          expected=$(csreq -r "=$expected" -t)
+          actual=$(codesign -d -r- agent-sessions 2> /dev/null | sed -n 's/^designated => //p')
+          actual=$(csreq -r "=$actual" -t)
+          printf 'expected: %s\nactual:   %s\n' "$expected" "$actual"
+          test "$actual" = "$expected"
+
+          details=$(codesign -d --verbose=2 agent-sessions 2>&1)
+          printf '%s\n' "$details"
+          grep -Fxq "Identifier=$MACOS_IDENTIFIER" <<< "$details"
+          grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details"
+          grep -Eq 'flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)' <<< "$details"
+          grep -q '^Timestamp=' <<< "$details"
+
+          assessment=$(spctl --assess --type install --verbose=2 agent-sessions 2>&1)
+          printf '%s\n' "$assessment"
+          grep -Fxq 'source=Notarized Developer ID' <<< "$assessment"
+
+          reported=$(./agent-sessions --version)
+          printf '%s\n' "$reported"
+          [[ "$reported" == "agent-sessions $version ("* ]]
+
+  attest:
+    needs: [build, verify-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -112,7 +276,7 @@ jobs:
           create-storage-record: false
 
   publish:
-    needs: [build, attest]
+    needs: [build, verify-macos, attest]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
