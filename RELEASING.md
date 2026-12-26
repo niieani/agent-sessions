@@ -101,7 +101,7 @@ cannot carry a stapled ticket, so Gatekeeper looks the ticket up online.
 Every release must have this designated requirement:
 
 ```text
-identifier "io.github.niieani.agent-sessions" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TG9Z29QU3L
+identifier "org.brzoska.agent-sessions" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TG9Z29QU3L
 ```
 
 **Never change the identifier or the team.** macOS stores privacy permissions

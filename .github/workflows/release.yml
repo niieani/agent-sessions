@@ -14,7 +14,7 @@ concurrency:
 env:
   # macOS stores privacy permissions against this identifier and team. Changing
   # either makes every installed copy a new program that must ask again.
-  MACOS_IDENTIFIER: io.github.niieani.agent-sessions
+  MACOS_IDENTIFIER: org.brzoska.agent-sessions
   APPLE_TEAM_ID: TG9Z29QU3L
 
 jobs:

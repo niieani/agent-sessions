@@ -2,7 +2,7 @@
 
 **Decided 2026-12-26.** Sign the released macOS binary with a Developer ID
 Application certificate, the hardened runtime, a secure timestamp and the fixed
-identifier `io.github.niieani.agent-sessions`, and notarize it before publication.
+identifier `org.brzoska.agent-sessions`, and notarize it before publication.
 
 Rust's linker gives each build an ad-hoc signature. Its identity is the build's
 hash, so macOS treats every release as a new program and asks again for access
