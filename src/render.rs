@@ -132,7 +132,10 @@ pub(crate) fn digest_body(
     messages: &[Message],
     workday: &WorkdayConfig,
 ) -> String {
-    render_body_with_links(session, messages, &[], RenderOptions::default(), workday)
+    // History Joins are navigation, never Digest input.
+    let mut session = session.clone();
+    session.transcript_facts.history_joins.clear();
+    render_body_with_links(&session, messages, &[], RenderOptions::default(), workday)
 }
 
 /// Regenerate all Transcript Views (and per-project indexes) from the
@@ -924,6 +927,11 @@ fn render_body_with_links(
         {
             let _ = write!(out, "\n{marker}\n");
         }
+        // `history_joins` index `messages`: callers that render a slice
+        // remap them first.
+        if session.transcript_facts.history_joins.contains(&idx) {
+            let _ = write!(out, "\n{HISTORY_JOIN_NOTE}\n");
+        }
         if let Some(marker) = action_marker(msg.actions_before, options.show_action_counts) {
             let _ = write!(out, "\n{marker}\n");
         }
@@ -1079,7 +1087,7 @@ fn generated_inline(value: &str) -> String {
 
 /// Tags reserved by the Transcript format. `parent`/`subagent` are emitted
 /// from slice 5 onward but reserved now so the escaping rule never changes.
-const RESERVED_TAGS: [&str; 10] = [
+const RESERVED_TAGS: [&str; 11] = [
     "user",
     "agent",
     "assistant",
@@ -1090,7 +1098,12 @@ const RESERVED_TAGS: [&str; 10] = [
     "gap",
     "branches",
     "tool-calls",
+    "history-join",
 ];
+
+/// The navigation note at a History Join: the agent resumed after a vendor
+/// Cut without the earlier Dialog. Never a Message or Digest input.
+pub(crate) const HISTORY_JOIN_NOTE: &str = "<history-join note=\"The agent resumed without the earlier Dialog: its native session file had been cut.\" />";
 
 /// Would this content line, emitted verbatim at column 0, read as a
 /// Transcript delimiter? True for a line that is exactly an opening or

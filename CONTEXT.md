@@ -53,8 +53,20 @@ T3's removal of a deleted Orchestrator Thread's content while its Thread row sta
 _Avoid_: rollback, truncation, cleanup
 
 **Prior Revision**:
-A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. It is preserved evidence: never Enumerated, and never a Capture of its own. Extract reads it only for a T3 Thread that T3 purged or imported from its legacy Store.
+A Capture body that a diverged incoming payload replaced, kept verbatim beside the current Capture with its original Provenance. Never Enumerated as a Capture; when it is an earlier state of the same native file, Extract joins it with the current Capture so the Transcript keeps Dialog a Cut removed. T3 Threads are never joined this way: Extract reads their Prior Revisions only for a Thread that T3 purged or imported from its legacy Store.
 _Avoid_: backup, old capture, history
+
+**Cut**:
+A vendor change to a native file that removes Dialog the Archive already holds — a shortened end, a bounded rewrite, or dropped turns. Turns the Session itself rolled back are withdrawn, not cut.
+_Avoid_: truncation (for the general case), data loss
+
+**Refused Revision**:
+A native revision whose body lost Dialog from the end of its Capture. The Capture stands, and its sidecar records the revision so later Pulls treat it as unchanged. Reported, never a failure.
+_Avoid_: failed capture, rejected file
+
+**History Join**:
+The navigation marker before the first Message an agent wrote after resuming a cut Session without its earlier Dialog. Not a Message; never Digest input.
+_Avoid_: resume marker, gap
 
 **Extract**:
 Producing a Conversation or Orchestrator facts from a Capture. Re-runnable at any time — a smarter Adapter can re-extract old Captures without re-reading the Store.

@@ -686,6 +686,7 @@ fn rollover_files_form_one_incrementally_tracked_session() {
         native_meta: None,
         native_birth_time_ms: None,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
     fs::write(
         legacy_captures.join(format!("{legacy_id}.meta.json")),

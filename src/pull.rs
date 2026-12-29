@@ -510,14 +510,17 @@ fn ingest_source(
                 CaptureOutcome::New => stats.sessions_new += 1,
                 CaptureOutcome::Extended => stats.sessions_extended += 1,
                 CaptureOutcome::Revised => stats.sessions_revised += 1,
-                CaptureOutcome::Refused => {
+                // A refused Cut is recorded in the sidecar and reported,
+                // never a failure: the Bookmark moves past it.
+                CaptureOutcome::Refused => stats.sessions_refused += 1,
+                CaptureOutcome::Stale => {
                     stats.sessions_refused += 1;
                     stats.sessions_failed += 1;
                 }
                 CaptureOutcome::Unchanged => stats.sessions_unchanged += 1,
             },
             Err(error) => {
-                if outcome == CaptureOutcome::Refused {
+                if matches!(outcome, CaptureOutcome::Refused | CaptureOutcome::Stale) {
                     stats.sessions_refused += 1;
                 }
                 stats.sessions_failed += 1;

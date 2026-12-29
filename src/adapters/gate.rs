@@ -46,6 +46,9 @@ pub struct CapturedFile {
     pub adapter_version: u32,
     pub has_retryable_goal_attachment: bool,
     pub has_retryable_orchestrator_attachment: bool,
+    /// The incoming revision this Capture last refused; seeing it again
+    /// proves nothing changed, exactly like the Capture's own revision.
+    pub refused_revision: Option<super::RefusedRevision>,
 }
 
 impl EnumerateGate {
@@ -128,6 +131,7 @@ impl EnumerateGate {
                     native_meta_size: meta.native_meta_size,
                     native_meta: meta.native_meta.clone(),
                     adapter_version: meta.adapter_version,
+                    refused_revision: meta.refused_revision.clone(),
                     has_retryable_goal_attachment: meta.goal_attachments.iter().any(|attachment| {
                         matches!(
                             attachment.status,
@@ -172,8 +176,10 @@ impl EnumerateGate {
         }
         self.trust_bookmark
             || self.captured.get(native_id).is_some_and(|c| {
-                c.mtime_ms == mtime_ms
-                    && c.size == size
+                ((c.mtime_ms == mtime_ms && c.size == size)
+                    || c.refused_revision
+                        .as_ref()
+                        .is_some_and(|refused| refused.matches(mtime_ms, size)))
                     && c.native_meta_mtime_ms == native_meta_mtime_ms
                     && c.native_meta_size == native_meta_size
             })

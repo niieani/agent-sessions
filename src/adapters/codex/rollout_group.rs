@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use super::super::{
     Capture, CaptureMeta, CaptureOutcome, CapturedSourceFile, EnumerateGate, NativeFileRef,
-    NativeLocation, SessionRef, commit_staged, kept_capture, mtime_ms, now_ms, tmp_sibling,
-    write_retry_sentinel,
+    NativeLocation, RefusedRevision, SessionRef, commit_staged, kept_capture, mtime_ms, now_ms,
+    record_refusal, tmp_sibling, write_retry_sentinel,
 };
 use super::{BODY_CAPTURE_ADAPTER_VERSION, SOURCE, native_payload};
 
@@ -61,6 +61,31 @@ pub(super) fn rollout_group_is_captured(
     // are conservatively invalidated by the global revision above.
     if captured.native_meta.as_ref() != native_meta {
         return Ok(false);
+    }
+    // Exactly the segments this Capture last refused (a recorded Cut).
+    if let Some(refused) = &captured.refused_revision {
+        let current: Vec<CapturedSourceFile> = files
+            .iter()
+            .map(|file| CapturedSourceFile {
+                path: file.path.to_string_lossy().into_owned(),
+                mtime_ms: file.mtime_ms,
+                size: file.size,
+                birth_time_ms: None,
+            })
+            .collect();
+        let recorded = if refused.source_files.is_empty() {
+            vec![CapturedSourceFile {
+                path: refused.native_path.clone(),
+                mtime_ms: refused.source_mtime_ms,
+                size: refused.source_size,
+                birth_time_ms: None,
+            }]
+        } else {
+            refused.source_files.clone()
+        };
+        if same_segments(&recorded, &current) {
+            return Ok(true);
+        }
     }
     for (index, file) in files.iter().enumerate() {
         // Compressing rewrites the file: its birth time is not the Session's.
@@ -206,6 +231,24 @@ fn capture_rollout_group_once(
         );
     }
 
+    // Exactly the segments this Capture last refused, wherever they live now.
+    if let Some(existing) = &existing
+        && existing.refused_revision.as_ref().is_some_and(|refused| {
+            refused.matches(source_mtime_ms, source_size)
+                && same_segments(&refused.source_files, &source_files)
+        })
+    {
+        return kept_capture(
+            existing,
+            session,
+            existing.adapter_version,
+            &NativeLocation::recorded(existing),
+            body_path,
+            meta_path,
+            CaptureOutcome::Unchanged,
+        );
+    }
+
     write_retry_sentinel(&meta_path)?;
     let tmp_body = tmp_sibling(&body_path);
     let _staged = super::super::file_capture::StagedBody(tmp_body.clone());
@@ -262,7 +305,9 @@ fn capture_rollout_group_once(
         native_meta: session.native_meta.clone(),
         native_birth_time_ms,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
+    let refused = RefusedRevision::of(&meta);
     match commit_staged(existing.as_ref(), &tmp_body, &body_path, &meta_path, meta)? {
         Some(capture) => Ok(capture),
         None => {
@@ -271,6 +316,7 @@ fn capture_rollout_group_once(
                 "Codex rollout group lost Dialog its Capture holds; keeping the Capture"
             );
             let existing = existing.expect("only an existing Capture refuses");
+            let existing = record_refusal(existing, refused, &meta_path)?;
             let mut location = NativeLocation::recorded(&existing);
             location.native_birth_time_ms = native_birth_time_ms;
             kept_capture(
