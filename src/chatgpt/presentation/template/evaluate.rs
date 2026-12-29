@@ -12,7 +12,8 @@ use std::{cell::Cell, rc::Rc};
 const MAX_STEPS: usize = 500_000;
 const MAX_ITEMS: usize = 10_000;
 const MAX_TEXT: usize = 1 << 20;
-const MAX_CALLS: usize = 32;
+/// Nested evaluation across expressions and calls, sized for a 2 MiB stack.
+const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone)]
 pub(super) enum Value {
@@ -369,7 +370,7 @@ fn path(expr: &Expr) -> Option<(&str, String)> {
 pub(super) struct Evaluator<'a> {
     bindings: &'a Bindings,
     steps: Cell<usize>,
-    calls: Cell<usize>,
+    depth: Cell<usize>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -377,7 +378,7 @@ impl<'a> Evaluator<'a> {
         Self {
             bindings,
             steps: Cell::new(0),
-            calls: Cell::new(0),
+            depth: Cell::new(0),
         }
     }
     /// Account for work; fails once the Message exhausts its budget.
@@ -433,6 +434,42 @@ impl<'a> Evaluator<'a> {
 
     pub fn eval(&self, expr: &Expr, scope: &Scope) -> Result<Value> {
         self.step()?;
+        ensure!(self.depth.get() < MAX_DEPTH, "evaluation nests too deeply");
+        self.depth.set(self.depth.get() + 1);
+        let result = match expr {
+            Expr::Binary(..) => self.chain(expr, scope),
+            _ => self.eval_one(expr, scope),
+        };
+        self.depth.set(self.depth.get() - 1);
+        result
+    }
+
+    /// Operator chains nest to the left, so fold them from the first operand.
+    fn chain(&self, expr: &Expr, scope: &Scope) -> Result<Value> {
+        let mut first = expr;
+        let mut rest = Vec::new();
+        while let Expr::Binary(operator, left, right) = first {
+            rest.push((*operator, &**right));
+            first = left;
+        }
+        let mut value = self.eval(first, scope)?;
+        for (operator, right) in rest.into_iter().rev() {
+            self.step()?;
+            let settled = match operator {
+                "&&" => !value.truthy(),
+                "||" => value.truthy(),
+                "??" => !matches!(value, Value::Undefined | Value::Null),
+                _ => false,
+            };
+            if !settled {
+                let right = self.eval(right, scope)?;
+                value = self.binary(operator, value, right)?;
+            }
+        }
+        Ok(value)
+    }
+
+    fn eval_one(&self, expr: &Expr, scope: &Scope) -> Result<Value> {
         Ok(match expr {
             Expr::Undefined => Value::Undefined,
             Expr::Null => Value::Null,
@@ -547,17 +584,7 @@ impl<'a> Evaluator<'a> {
                 };
                 self.eval(branch, scope)?
             }
-            Expr::Binary(operator, a, b) => {
-                let a = self.eval(a, scope)?;
-                match *operator {
-                    "&&" if !a.truthy() => return Ok(a),
-                    "||" if a.truthy() => return Ok(a),
-                    "??" if !matches!(a, Value::Undefined | Value::Null) => return Ok(a),
-                    _ => {}
-                }
-                let b = self.eval(b, scope)?;
-                self.binary(operator, a, b)?
-            }
+            Expr::Binary(..) => self.chain(expr, scope)?,
         })
     }
 
@@ -620,18 +647,12 @@ impl<'a> Evaluator<'a> {
         match function {
             Value::Conversion(name) => self.global("", name, arguments),
             Value::Function(function, scope) => {
-                ensure!(self.calls.get() < MAX_CALLS, "calls nest too deeply");
-                self.calls.set(self.calls.get() + 1);
-                let result = (|| {
-                    let mut scope = scope.clone();
-                    for (index, pattern) in function.params.iter().enumerate() {
-                        let value = arguments.get(index).cloned().unwrap_or(Value::Undefined);
-                        scope = scope.bind(pattern, value, false)?;
-                    }
-                    self.eval(&function.result, &self.declare(&function.constants, &scope))
-                })();
-                self.calls.set(self.calls.get() - 1);
-                result
+                let mut scope = scope.clone();
+                for (index, pattern) in function.params.iter().enumerate() {
+                    let value = arguments.get(index).cloned().unwrap_or(Value::Undefined);
+                    scope = scope.bind(pattern, value, false)?;
+                }
+                self.eval(&function.result, &self.declare(&function.constants, &scope))
             }
             _ => bail!("value is not a pure function"),
         }

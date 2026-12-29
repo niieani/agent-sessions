@@ -229,6 +229,26 @@ Under <escape><</escape>2%."#,
 }
 
 #[test]
+fn values_never_open_markdown_blocks() {
+    for (value, expected) in [
+        ("# Heading", r"\# Heading"),
+        ("#1 choice", "#1 choice"),
+        (" > quoted", r" \> quoted"),
+        ("- item", r"\- item"),
+        ("-31 mm", "-31 mm"),
+        ("+", "+"),
+        ("12. twelfth", r"12\. twelfth"),
+        ("1.5 kg", "1.5 kg"),
+        ("Title\\n---\\n2) two", "Title\n\\---\n2\\) two"),
+        ("Title\\n===", "Title\n\\==="),
+        ("a\\n      indented", "a\n indented"),
+    ] {
+        let shown = shown(&format!("{{\"{value}\"}}"));
+        assert_eq!(shown.text, expected, "{value}");
+    }
+}
+
+#[test]
 fn unsupported_or_impure_expressions_stay_explicit_gaps() {
     let shown = shown(
         "Now {Date.now()}. Random {Math.random()}. Field {missing.field}. Zero {0/0}. {`${fetch(\"x\")}`}\n\n{#each load() as row}\nRow {row.name}\n{/each}\n\n{#if check()}\nMaybe.\n{/if}\n\nEnd.",
@@ -260,6 +280,25 @@ fn runaway_templates_stop_at_their_budget() {
     assert!(shown.text.starts_with("Before."));
     assert!(shown.text.ends_with("After."));
     assert_eq!(shown.text.matches("Expression unavailable").count(), 5);
+    let chain = |terms: usize| self::shown(&format!("{{{}}}", vec!["1"; terms].join("+")));
+    assert_eq!(chain(500).text, "500");
+    let calls: String = (1..60)
+        .map(|n| {
+            format!(
+                "const f{n}=x=>[[[[f{}(x)]]]].flat().flat().flat()[0]\n",
+                n - 1
+            )
+        })
+        .collect();
+    let deep = self::shown(&format!(
+        "{{@body const f0=x=>x\n{calls}}}\n{{f3(7)}} {{f59(7)}}"
+    ));
+    assert!(
+        deep.text.starts_with("7 [Expression unavailable]("),
+        "{}",
+        deep.text
+    );
+    assert!(chain(200_000).text.contains("Expression unavailable"));
 }
 
 #[test]
@@ -272,7 +311,7 @@ fn unbalanced_templates_fall_back_without_losing_prose() {
 
 #[test]
 fn code_and_math_keep_their_braces() {
-    let text = "Inline `{a.b}` and `{#each x as y}`.\n\n```js\n{#each [1] as n}{n}{/each}\n```\n\n    {[1,2].length} indented\n\n\\[\n\\frac{d^{2}}{r_{1}}\n\\]\n\nAnd \\(x_{i}\\).";
+    let text = "Inline `{a.b}` and `{#each x as y}`.\n\n```js\n{#each [1] as n}{n}{/each}\n```\n\n    {[1,2].length} indented\n    {2 + 2}\n\n    {\"last\"}\n\n\\[\n\\frac{d^{2}}{r_{1}}\n\\]\n\nAnd \\(x_{i}\\).";
     assert_eq!(shown(text).text, text);
     let block = shown(
         "<text>Example:</text>\n\n<CodeBlock language=\"swift\">\nguard ready else { return }\n</CodeBlock>\n\n<text>After.</text>",

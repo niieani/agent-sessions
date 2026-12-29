@@ -136,10 +136,21 @@ impl<'a> Parser<'a> {
         let indented = margin.is_empty() && (rest.starts_with("    ") || rest.starts_with('\t'));
         let after_blank = line == 0 || self.text[..line].ends_with("\n\n");
         if indented && after_blank && self.elements == 0 && self.depth == 0 {
-            let end = rest.find('\n').unwrap_or(rest.len());
-            let body = rest[..end].trim_start();
+            let body = rest.trim_start();
             let control = body.starts_with('{') && body[1..].starts_with(['#', '/', ':', '@']);
             if !control {
+                // The block runs through its last indented line.
+                let (mut end, mut from) = (0, 0);
+                for line in rest.split_inclusive('\n') {
+                    from += line.len();
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if !(line.starts_with("    ") || line.starts_with('\t')) {
+                        break;
+                    }
+                    end = from - (line.len() - line.trim_end_matches(['\r', '\n']).len());
+                }
                 return Some(end);
             }
         }
@@ -380,14 +391,53 @@ fn attributes(mut text: &str) -> (Vec<Attribute<'_>>, Option<&str>) {
     (out, handler)
 }
 
+/// Whether a line starting with `text` would open a Markdown block, and how
+/// many bytes precede the character that must be escaped.
+fn block_marker(text: &str) -> Option<usize> {
+    let line = text.lines().next().unwrap_or_default();
+    let spaced = |rest: &str| rest.starts_with([' ', '\t']);
+    match line.as_bytes().first()? {
+        b'>' => Some(0),
+        b'#' => {
+            let rest = line.trim_start_matches('#');
+            (rest.is_empty() || spaced(rest)).then_some(0)
+        }
+        b'-' | b'+' if spaced(&line[1..]) => Some(0),
+        marker @ (b'-' | b'=') => {
+            let run = line.trim_end();
+            (run.len() > 1 && run.bytes().all(|b| b == *marker)).then_some(0)
+        }
+        b'0'..=b'9' => {
+            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+            let rest = &line[digits..];
+            (rest.starts_with(['.', ')']) && spaced(&rest[1..])).then_some(digits)
+        }
+        _ => None,
+    }
+}
+
 /// Escape a value so neither Markdown nor the component converter reads it.
 fn literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut previous = None;
+    let mut marker = None;
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         let next = chars.peek().map(|(_, c)| *c);
+        if matches!(previous, None | Some('\n')) {
+            let body = text[at..].trim_start_matches([' ', '\t']);
+            let start = text.len() - body.len();
+            marker = block_marker(body).map(|offset| start + offset);
+            // Whitespace collapses in markup; as an indent it would mean code.
+            if start > at + 1 {
+                out.push(' ');
+                while chars.next_if(|(next, _)| *next < start).is_some() {}
+                previous = Some(' ');
+                continue;
+            }
+        }
         match c {
+            _ if marker == Some(at) => out.extend(['\\', c]),
             '<' => out.push_str("&lt;"),
             '{' => out.push_str("&#123;"),
             '}' => out.push_str("&#125;"),

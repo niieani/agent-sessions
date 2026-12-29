@@ -4,6 +4,9 @@ use std::rc::Rc;
 
 /// Nesting accepted before an expression counts as unsupported.
 const MAX_DEPTH: usize = 48;
+/// Binary operators accepted in one source. Chains such as `a+b+c` nest to
+/// the left without nesting in the source, so `MAX_DEPTH` never sees them.
+const MAX_OPERATORS: usize = 512;
 
 #[derive(Debug, Clone)]
 pub(super) enum Pattern {
@@ -130,6 +133,7 @@ struct Parser<'a> {
     text: &'a str,
     at: usize,
     depth: usize,
+    operators: usize,
 }
 
 const BINARY: &[&[&str]] = &[
@@ -149,6 +153,7 @@ impl<'a> Parser<'a> {
             text,
             at: 0,
             depth: 0,
+            operators: 0,
         }
     }
     fn rest(&mut self) -> &'a str {
@@ -359,6 +364,8 @@ impl<'a> Parser<'a> {
         }
         let mut left = self.binary(level + 1)?;
         while let Some(operator) = self.operator(level) {
+            self.operators += 1;
+            ensure!(self.operators <= MAX_OPERATORS, "expression is too long");
             // Exponentiation alone associates to the right.
             let next = if operator == "**" { level } else { level + 1 };
             let right = self.nested(|p| p.binary(next))?;
