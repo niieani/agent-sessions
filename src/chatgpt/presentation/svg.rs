@@ -28,6 +28,7 @@ fn element(name: &str) -> bool {
             | "stop"
             | "clipPath"
             | "mask"
+            | "marker"
             | "pattern"
             | "use"
     )
@@ -46,6 +47,12 @@ fn attribute(name: &str) -> Option<&str> {
         "strokeLinecap" => "stroke-linecap",
         "strokeLinejoin" => "stroke-linejoin",
         "clipPath" => "clip-path",
+        "stopColor" => "stop-color",
+        "stopOpacity" => "stop-opacity",
+        "strokeDashoffset" => "stroke-dashoffset",
+        "markerStart" => "marker-start",
+        "markerMid" => "marker-mid",
+        "markerEnd" => "marker-end",
         "xmlns"
         | "viewBox"
         | "width"
@@ -65,6 +72,17 @@ fn attribute(name: &str) -> Option<&str> {
         | "dy"
         | "d"
         | "points"
+        | "pathLength"
+        | "stroke-dashoffset"
+        | "marker-start"
+        | "marker-mid"
+        | "marker-end"
+        | "markerWidth"
+        | "markerHeight"
+        | "markerUnits"
+        | "refX"
+        | "refY"
+        | "orient"
         | "fill"
         | "stroke"
         | "opacity"
@@ -149,6 +167,10 @@ pub(super) fn sanitize(source: &str) -> Result<Vec<u8>> {
                     }
                     safe.push_attribute((key, value.as_ref()));
                 }
+                if depth == 0 && safe.try_get_attribute("xmlns")?.is_none() {
+                    // Inline markup may omit it; a standalone image cannot.
+                    safe.push_attribute(("xmlns", "http://www.w3.org/2000/svg"));
+                }
                 if is_empty {
                     writer.write_event(Event::Empty(safe))?;
                 } else {
@@ -163,6 +185,9 @@ pub(super) fn sanitize(source: &str) -> Result<Vec<u8>> {
                 }
                 depth -= 1;
                 writer.write_event(Event::End(end))?;
+            }
+            Event::Text(text) if skipped == 0 && text.contains('{') => {
+                bail!("unresolved SVG expression")
             }
             Event::Text(text) if skipped == 0 => writer.write_event(Event::Text(text))?,
             Event::GeneralRef(reference) if skipped == 0 => {

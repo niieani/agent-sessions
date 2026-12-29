@@ -695,6 +695,7 @@ fn growth_rebuild_and_cursor_shrink_supersede() {
         native_meta: None,
         native_birth_time_ms: None,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
     assert_eq!(revision_check(&meta, 11, 100), RevisionCheck::Changed);
     assert_eq!(revision_check(&meta, 10, 500), RevisionCheck::Unchanged);

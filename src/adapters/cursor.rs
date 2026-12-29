@@ -436,6 +436,7 @@ fn capture_composer(session: &SessionRef, captures_dir: &Path, host: &str) -> Re
         native_meta: None,
         native_birth_time_ms: None,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
     let tmp_meta = tmp_sibling(&meta_path);
     let meta_result = (|| -> Result<()> {

@@ -16,7 +16,27 @@ struct Layout {
 fn block(name: &str) -> bool {
     matches!(
         name,
-        "grid" | "grid-item" | "title" | "box" | "row" | "text" | "caption" | "div" | "p"
+        "grid"
+            | "grid-item"
+            | "title"
+            | "box"
+            | "row"
+            | "text"
+            | "caption"
+            | "div"
+            | "p"
+            | "card"
+            | "col"
+            | "form"
+            | "label"
+            | "checkbox"
+            | "radio"
+            | "radio-group"
+            | "list"
+            | "list-item"
+            | "table"
+            | "table-row"
+            | "table-cell"
     )
 }
 fn tag(token: &str) -> (&str, bool) {
@@ -37,15 +57,24 @@ impl Layout {
             let tail = &text[cursor..];
             if self.after_close {
                 let whitespace = tail.len() - tail.trim_start_matches(char::is_whitespace).len();
-                if whitespace > 0 {
-                    if tail[..whitespace].contains('\n') {
-                        self.line_start = true;
-                        self.source_indent = 0;
+                self.after_close = false;
+                if let Some(line) = tail[..whitespace].rfind('\n') {
+                    // The next line's own indentation still sets its margin.
+                    self.line_start = true;
+                    self.source_indent = 0;
+                    cursor += line + 1;
+                    if whitespace == tail.len() {
+                        // Markdown code follows and must open its own block.
+                        out.push_str("\n\n");
+                        out.push_str(&tail[line + 1..]);
+                        cursor = text.len();
                     }
+                    continue;
+                }
+                if whitespace > 0 {
                     cursor += whitespace;
                     continue;
                 }
-                self.after_close = false;
             }
             if self.line_start {
                 let indent = tail
@@ -134,12 +163,7 @@ impl Layout {
 }
 
 pub(super) fn normalize(text: &str, native: &Value) -> String {
-    let metadata = &native["metadata"];
-    let rich = metadata.get("model_dil_v2").is_some_and(|v| !v.is_null())
-        || metadata["genui_components"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty());
-    if !rich {
+    if !super::super::is_rich(native) {
         return text.into();
     }
     let mut layout = Layout {

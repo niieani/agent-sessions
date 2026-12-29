@@ -194,6 +194,10 @@ pub struct TranscriptFacts {
     pub git: Option<GitSnapshot>,
     pub patched_files: Vec<String>,
     pub referenced_files: Vec<String>,
+    /// Indices of Messages before which the agent resumed without the
+    /// Dialog shown above them (a History Join after a vendor Cut).
+    /// Navigation only: never Dialog or Digest input.
+    pub history_joins: Vec<usize>,
 }
 
 /// Exact Orchestrator Thread whose projected Dialog recovers a missing Session.

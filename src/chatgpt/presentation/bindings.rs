@@ -236,6 +236,13 @@ impl Bindings {
 }
 
 pub(super) fn field_label(expression: &str) -> String {
+    let expression = expression.trim();
+    if expression.starts_with("#each") {
+        return "List unavailable".into();
+    }
+    if expression.starts_with("#if") {
+        return "Condition unavailable".into();
+    }
     if member_path(expression.trim())
         .and_then(|p| p.last().cloned())
         .as_deref()

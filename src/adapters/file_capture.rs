@@ -9,8 +9,9 @@ use anyhow::{Context, Result};
 
 use super::supersede::{BodySettlement, RevisionCheck, retain_prior_revision};
 use super::{
-    Capture, CaptureMeta, CaptureOutcome, CapturedSourceFile, SessionRef, mtime_ms, now_ms,
-    revision_check, settle_changed_body, tmp_sibling, write_capture_meta, write_retry_sentinel,
+    Capture, CaptureMeta, CaptureOutcome, CapturedSourceFile, RefusedRevision, SessionRef,
+    mtime_ms, now_ms, revision_check, settle_changed_body, tmp_sibling, write_capture_meta,
+    write_retry_sentinel,
 };
 
 /// Only a verified concurrent native write is retryable. IO/parse errors stay failures.
@@ -170,6 +171,26 @@ fn write_file_capture_once(
         );
     }
 
+    // Exactly the incoming revision this Capture already refused, wherever
+    // the file lives now (Codex compresses in place, keeping mtime and
+    // decoded size): it was seen and kept out, so nothing changed.
+    if let Some(existing) = &existing
+        && existing
+            .refused_revision
+            .as_ref()
+            .is_some_and(|refused| refused.matches(before_mtime, before_size))
+    {
+        return kept_capture(
+            existing,
+            session,
+            adapter_version,
+            &NativeLocation::recorded(existing),
+            body_path,
+            meta_path,
+            CaptureOutcome::Unchanged,
+        );
+    }
+
     let native_meta = read_native_meta(session)?;
 
     // Establish the pending-derived-work marker before committing a new
@@ -238,7 +259,9 @@ fn write_file_capture_once(
         native_meta,
         native_birth_time_ms,
         goal_attachments: Vec::new(),
+        refused_revision: None,
     };
+    let refused = RefusedRevision::of(&meta);
     match commit_staged(existing.as_ref(), &tmp_body, &body_path, &meta_path, meta)? {
         Some(capture) => Ok(capture),
         None => {
@@ -247,6 +270,7 @@ fn write_file_capture_once(
                 native = %session.path.display(),
                 "native payload lost Dialog its Capture holds; keeping the Capture"
             );
+            let existing = record_refusal(existing, refused, &meta_path)?;
             let mut location = NativeLocation::recorded(&existing);
             location.native_birth_time_ms = native_birth_time_ms;
             kept_capture(
@@ -260,6 +284,19 @@ fn write_file_capture_once(
             )
         }
     }
+}
+
+/// Record in the retained Capture's sidecar that `refused` was seen and kept
+/// out, so the next Pull of exactly that revision settles as unchanged and
+/// the Bookmark can pass it (a refused Cut is never a failure).
+pub(crate) fn record_refusal(
+    mut existing: CaptureMeta,
+    refused: RefusedRevision,
+    meta_path: &Path,
+) -> Result<CaptureMeta> {
+    existing.refused_revision = Some(refused);
+    write_capture_meta(meta_path, &existing)?;
+    Ok(existing)
 }
 
 /// An existing Capture whose body stays: refresh its sidecar when the native
