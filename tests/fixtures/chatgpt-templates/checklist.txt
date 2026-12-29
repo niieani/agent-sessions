@@ -1,0 +1,46 @@
+Here's the plan for the garden shed.
+
+## 1. Preparation
+
+<text color="secondary" weight="medium" size="xs">THIS WEEKEND — SITE</text>
+
+{@body const tasks = [
+{title:"Mark the footprint",detail:"Use string and pegs. Leave 60 cm clear of the fence; budget ~$1,250 for lumber.",tag:"Site"},
+{title:"Order the lumber",detail:"Ask for \"treated\" 4×4 posts.\nDelivery takes a week.",tag:"Supplier",condition:true},
+{title:"Book a helper",detail:"You’ll need two people for the roof.",tag:"People",condition:true}
+]}
+{@body const [done,setDone] = DIL.useState([])}
+{@body const [showDetails,setShowDetails] = DIL.useState(false)}
+<row align="center" justify="between">
+  <text color="secondary" size="xs" tabularNums>{done.length} of {tasks.length} completed</text>
+  <button size="xs" variant="outline" onClick={()=>setShowDetails(!showDetails)}>{showDetails?"Hide details":"Show details"}</button>
+</row>
+<box background="surface-tertiary" radius="full" height="6px" clip>
+  <box background="rgba(41,139,119,0.9)" width={`${done.length/tasks.length*100}%`} height="100%" radius="full"/>
+</box>
+<box gap={0}>
+  {#each tasks as task,i}
+    <box key={i} padding={{top:3,bottom:3}} gap={1}>
+      <row align="start" gap={2}>
+        <checkbox checked={done.includes(i)} onChange={v=>setDone(old=>v?[...old,i]:old.filter(x=>x!==i))} lineThrough={false}>
+          <text weight="medium">{i+1}. {task.title}</text>
+        </checkbox>
+      </row>
+      {#if showDetails}
+        <box padding={{left:6}} gap={1}>
+          <text color="secondary" size="sm">{task.detail}</text>
+          <text color="tertiary" size="2xs">{task.tag}</text>
+        </box>
+      {/if}
+    </box>
+    {#if i<tasks.length-1}
+      <divider color="subtle"/>
+    {/if}
+  {/each}
+</box>
+
+<text color="secondary" size="xs">Checkmarks stay in this view.</text>
+
+## 2. Afterwards
+
+Enjoy the shed.

@@ -322,6 +322,10 @@ _Avoid_: simplified output, batch (as a product)
 An Adapter-produced source URL or preserved artifact target with a captured display label. The shared renderer gives repeated targets one Markdown footnote per Transcript, independently of ordinary user-authored links. References are disposable presentation data reconstructed from Captures.
 _Avoid_: citation alias, rich link
 
+**Response Template**:
+Native assistant Message text that generates its content from embedded constants, loops, conditions and computed values. The Adapter expands it from captured literals for display; the canonical Message keeps the native text.
+_Avoid_: widget code, dynamic response
+
 **Render**:
 Producing a View from Conversations.
 _Avoid_: simplify, write (for this act)

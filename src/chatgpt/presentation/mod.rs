@@ -6,6 +6,7 @@ mod components;
 mod illustrations;
 mod markers;
 mod svg;
+mod template;
 
 use super::Graph;
 use crate::model::{
@@ -105,12 +106,17 @@ pub(super) fn native_text(native: &Value) -> Result<String> {
         ))
     }
 }
-fn has_rich(native: &Value) -> bool {
+/// Whether the Message text is native component markup.
+fn is_rich(native: &Value) -> bool {
     let m = &native["metadata"];
     m.get("model_dil_v2").is_some_and(|v| !v.is_null())
         || m.get("genui_components")
             .and_then(Value::as_array)
             .is_some_and(|v| !v.is_empty())
+}
+fn has_rich(native: &Value) -> bool {
+    let m = &native["metadata"];
+    is_rich(native)
         || m.get("content_references")
             .and_then(Value::as_array)
             .is_some_and(|v| v.iter().any(|r| r["type"] == "client_defined_widget"))
@@ -125,8 +131,9 @@ fn interpret_prose(
 ) -> String {
     let input = components::normalize_layout(text, native);
     let input = illustrations::project(&input, artifact, base, presentation);
+    let mut converter = components::Converter::new(native, artifact, citations);
     crate::markdown::map_prose(&input, |text| {
-        let shown = components::convert(text, native, artifact, citations, presentation);
+        let shown = converter.convert(text, presentation);
         markers::convert(&shown, artifact, citations, presentation)
     })
 }
@@ -186,7 +193,7 @@ pub fn interpret(native: &Value, conversation_id: &str) -> Result<Presentation> 
         original.clone()
     };
     presentation.text = interpret_prose(
-        &input,
+        &template::expand(&input, native),
         native,
         &artifact,
         &base,

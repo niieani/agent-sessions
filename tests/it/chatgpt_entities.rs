@@ -137,7 +137,7 @@ fn unjoined_data_and_query_text_never_supply_an_entity_name() {
 }
 
 #[test]
-fn expressions_remain_member_lookups_and_never_execute_native_code() {
+fn pure_expressions_use_captured_bindings_and_native_code_never_executes() {
     let n = native(
         "{turn17sensor2.title.toUpperCase()} {fetch('https://example.com')} <Entity category=\"sensor\" value=\"Exact literal\"/>",
         json!({"sensor":result(2,json!({"title":"Outdoor"}))}),
@@ -150,7 +150,7 @@ fn expressions_remain_member_lookups_and_never_execute_native_code() {
         shown.text
     );
     assert!(shown.text.contains("Exact literal"));
-    assert!(!shown.text.contains("OUTDOOR"));
+    assert!(shown.text.starts_with("OUTDOOR "), "{}", shown.text);
     assert!(!shown.text.contains("fetch("));
 }
 

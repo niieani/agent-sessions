@@ -7,7 +7,7 @@ fn native(text: &str) -> Value {
 #[test]
 fn dynamic_svg_is_one_native_artifact_reference_without_leaking_template_fragments() {
     let svg = r##"<svg viewBox="0 0 340 245" xmlns="http://www.w3.org/2000/svg">
-    {#each [{x:14,label:"Laptop"}] as m}
+    {#each loadDevices() as m}
       <rect x={m.x} y="12" width="108" height="67"/>
       <path d={`M ${m.x+5} 70 h98 l7 8 h-112 z`} fill="#7893AF"/>
       <text x={m.x+54} y="94">{m.label}</text>
@@ -52,6 +52,38 @@ fn dynamic_svg_is_one_native_artifact_reference_without_leaking_template_fragmen
             .iter()
             .all(|asset| asset.media_type.as_deref() != Some("application/json"))
     );
+}
+
+#[test]
+fn templated_svg_resolves_into_a_standalone_image() {
+    let n = native(
+        r##"<box>
+  <svg viewBox="0 0 200 90">
+    <defs><linearGradient id="fade"><stop offset="0%" stopColor="#123456"/></linearGradient></defs>
+    {#each [{x:14,label:"Lamp <A>"},{x:90,label:"Lamp & B"}] as m,i}
+      <rect key={i} x={m.x} y={10*2} width={50} fill={i===0?"url(#fade)":"#abcdef"} onClick={()=>select(i)}/>
+      <path d={`M ${m.x+5} 70 h98`}/>
+      <text x={m.x} fontSize={12}>{m.label}</text>
+    {/each}
+  </svg>
+</box>"##,
+    );
+    let shown = interpret(&n, "conversation").unwrap();
+    assert!(shown.text.contains("![Illustration]("), "{}", shown.text);
+    assert!(shown.issues.is_empty(), "{:?}", shown.issues);
+    let svg = String::from_utf8(shown.artifacts[0].bytes.clone()).unwrap();
+    for expected in [
+        r##"<svg viewBox="0 0 200 90" xmlns="http://www.w3.org/2000/svg">"##,
+        r##"<stop offset="0%" stop-color="#123456"/>"##,
+        r##"<rect x="14" y="20" width="50" fill="url(#fade)"/>"##,
+        r##"<rect x="90" y="20" width="50" fill="#abcdef"/>"##,
+        r##"<path d="M 95 70 h98"/>"##,
+        r##"<text x="14" font-size="12">Lamp &lt;A></text>"##,
+        "Lamp &amp; B",
+    ] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+    assert!(!svg.contains("select"), "{svg}");
 }
 
 #[test]

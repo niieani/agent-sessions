@@ -31,6 +31,7 @@ mod chatgpt_snapshot_precedence;
 mod chatgpt_status_contract;
 mod chatgpt_store;
 mod chatgpt_strict_evidence;
+mod chatgpt_templates;
 mod chatgpt_version_coverage;
 mod chatgpt_visualization;
 mod chatgpt_widget_fidelity;
